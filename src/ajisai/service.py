@@ -145,7 +145,9 @@ class AjisaiService:
             doc_id=draft_id,
             doc_title=draft.title,
         )
-        sync_res = await self.memory_bridge.ingest_anchors(project.scope_id, anchors, flush=True)
+        sync_res = await self.memory_bridge.ingest_anchors(
+            project.scope_id, anchors, flush=(len(anchors) <= 12)
+        )
         return draft, sync_res
 
     # --- Local Reference Paper Ingestion ---
@@ -187,7 +189,8 @@ class AjisaiService:
             doc_id=paper_id,
             doc_title=paper.title,
         )
-        sync_res = await self.memory_bridge.ingest_anchors(project.scope_id, anchors, flush=True)
+        sync_res = await self.memory_bridge.ingest_anchors(project.scope_id, anchors, flush=False)
+        await self.memory_bridge.remember_paper_card(project.scope_id, paper, anchors)
         return paper, sync_res
 
     # --- Research Runs & SSE Subscription ---

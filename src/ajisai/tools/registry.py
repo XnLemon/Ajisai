@@ -155,14 +155,14 @@ class DownloadAndIngestPaperTool(ControlledTool):
         "type": "object",
         "properties": {
             "paper_id": {"type": "string", "description": "Canonical paper_id to download and ingest."},
-            "flush_memory": {"type": "boolean", "default": True},
+            "flush_memory": {"type": "boolean", "default": False},
         },
         "required": ["paper_id"],
     }
 
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         paper_id = str(kwargs["paper_id"]).strip()
-        flush_memory = bool(kwargs.get("flush_memory", True))
+        flush_memory = bool(kwargs.get("flush_memory", False))
 
         paper = await ctx.local_index.get_paper(ctx.project_id, paper_id)
         if paper is None:
@@ -221,6 +221,9 @@ class DownloadAndIngestPaperTool(ControlledTool):
         sync_result = await ctx.memory_bridge.ingest_anchors(
             ctx.scope_id, anchors, flush=flush_memory
         )
+        paper_card_remembered = await ctx.memory_bridge.remember_paper_card(
+            ctx.scope_id, paper, anchors
+        )
         await ctx.local_index.mark_paper_ingested(
             ctx.project_id,
             paper.paper_id,
@@ -237,6 +240,7 @@ class DownloadAndIngestPaperTool(ControlledTool):
             "section_count": len(parsed.sections),
             "anchor_count": len(anchors),
             "synced_to_powercontext": sync_result.synced_to_powercontext,
+            "paper_card_remembered": paper_card_remembered,
             "memory_backend": sync_result.backend,
             "warning": download_warning or sync_result.warning,
             "sample_source_ids": [a.source_id for a in anchors[:5]],

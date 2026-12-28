@@ -59,6 +59,31 @@ _FTS_STOPWORDS = frozenset(
 )
 
 
+_LOW_VALUE_SECTION_RE = re.compile(
+    r"\b(?:references?|bibliography|acknowledg(?:e)?ments?|appendix|ethics|broader impact|"
+    r"checklist|supplementary|reproducibility)\b|参考文献|致谢|附录",
+    re.IGNORECASE,
+)
+_CORE_SECTION_RE = re.compile(
+    r"\b(?:abstract|introduction|related work|background|method(?:ology)?|approach|"
+    r"architecture|framework|system|design|experiments?|evaluation|results?|ablation|"
+    r"analysis|discussion|conclusions?)\b|摘要|引言|相关工作|方法|实验|结果|讨论|结论",
+    re.IGNORECASE,
+)
+
+
+def _section_rank_adjustment(section_path: str) -> float:
+    """Adjust SQLite BM25 score (more negative = better) to prefer core academic sections."""
+    low = section_path.strip().lower()
+    if _LOW_VALUE_SECTION_RE.search(low):
+        return 10.0
+    if low == "front matter":
+        return 1.5
+    if _CORE_SECTION_RE.search(low):
+        return -2.0
+    return 0.0
+
+
 def _to_fts_query(raw: str) -> str:
     """Build a balanced bilingual FTS5 query so Chinese tasks still match English paper anchors."""
     seen: set[str] = set()
@@ -602,10 +627,11 @@ class LocalIndexStore:
         limit: int = 12,
     ) -> list[SourceAnchor]:
         fts_query = _to_fts_query(query)
+        pool_limit = max(limit * 3, 24)
         async with self._connect() as conn:
             if fts_query:
                 sql = """
-                    SELECT a.*
+                    SELECT a.*, bm25(anchors_fts) AS rank_score
                     FROM anchors_fts f
                     JOIN anchors a ON a.source_id = f.source_id
                     WHERE f.anchors_fts MATCH ? AND a.project_id = ?
@@ -619,11 +645,16 @@ class LocalIndexStore:
                     sql += f" AND a.doc_id IN ({placeholders})"
                     params.extend(doc_ids)
                 sql += " ORDER BY bm25(anchors_fts) LIMIT ?"
-                params.append(limit)
+                params.append(pool_limit)
                 cur = await conn.execute(sql, params)
                 rows = await cur.fetchall()
                 if rows:
-                    return [self._row_to_anchor(r) for r in rows]
+                    ranked = sorted(
+                        rows,
+                        key=lambda r: float(r["rank_score"])
+                        + _section_rank_adjustment(str(r["section_path"])),
+                    )
+                    return [self._row_to_anchor(r) for r in ranked[:limit]]
 
             # Fallback to recent anchors in scope if FTS yields no lexical match
             sql = "SELECT * FROM anchors WHERE project_id = ?"
@@ -636,10 +667,12 @@ class LocalIndexStore:
                 sql += f" AND doc_id IN ({placeholders})"
                 params.extend(doc_ids)
             sql += " ORDER BY chunk_index ASC LIMIT ?"
-            params.append(limit)
+            params.append(pool_limit)
             cur = await conn.execute(sql, params)
             rows = await cur.fetchall()
-        return [self._row_to_anchor(r) for r in rows]
+        anchors = [self._row_to_anchor(r) for r in rows]
+        anchors.sort(key=lambda a: (_section_rank_adjustment(a.section_path), a.chunk_index))
+        return anchors[:limit]
 
     async def resolve_citations(self, source_ids: list[str]) -> list[ResolvedCitation]:
         """Deterministically resolve citation IDs against verified local anchors."""

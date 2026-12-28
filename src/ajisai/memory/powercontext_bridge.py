@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from ajisai.config import Settings
 from ajisai.memory.local_index import LocalIndexStore
-from ajisai.models.domain import Project, SourceAnchor
+from ajisai.models.domain import PaperRecord, Project, SourceAnchor
 from ajisai.prompts.common import build_evidence_prompt
 
 logger = logging.getLogger(__name__)
@@ -391,3 +391,31 @@ class PowerContextBridge:
         finally:
             if close_after and client is not None:
                 await client.aclose()
+
+    async def remember_paper_card(
+        self,
+        scope_id: str,
+        paper: PaperRecord,
+        anchors: list[SourceAnchor],
+    ) -> bool:
+        """Store a concise, cited paper card as an explicit PowerContext Atomic Memory.
+
+        Avoids expensive full-PDF synchronous `flush_memory` calls while making every
+        ingested paper immediately discoverable via `search_memory` and `prepare_context`.
+        """
+        key_anchors = anchors[:3]
+        ref_ids = ", ".join(a.source_id for a in key_anchors)
+        meta_bits = [b for b in (str(paper.year) if paper.year else "", paper.venue or "") if b]
+        meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
+        summary = (paper.abstract or (anchors[0].excerpt if anchors else "")).strip()
+        summary = re.sub(r"\s+", " ", summary)[:520]
+        card_text = (
+            f"Paper [{paper.paper_id}] {paper.title}{meta_str}: {summary}"
+            + (f" [refs: {ref_ids}]" if ref_ids else "")
+        )
+        return await self.remember_finding(
+            scope_id,
+            text=card_text,
+            kind="fact",
+            reason=f"Ajisai ingested paper card for {paper.paper_id}",
+        )

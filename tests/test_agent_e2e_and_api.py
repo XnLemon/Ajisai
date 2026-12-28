@@ -304,8 +304,10 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         assert len(run_data["compare"]["rows"]) == 2
         assert "[Scoped Memory Agents," in run_data["rewrite"]["edits"][0]["rewritten_text"]
 
-        # Verify findings were remembered back into PowerContext
-        assert len(fake_pc.remembered) == 1
+        # Verify ingested paper cards + final synthesis were remembered into PowerContext
+        assert len(fake_pc.remembered) == 3
+        assert any("arxiv:2502.00001" in r.text for r in fake_pc.remembered)
+        assert any("arxiv:2503.00002" in r.text for r in fake_pc.remembered)
 
         # 5. Anchor lookup endpoint works for future Tauri click-to-highlight
         first_cit = run_data["citations"][0]["source_id"]

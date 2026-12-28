@@ -243,3 +243,31 @@ async def test_powercontext_bridge_fail_open_falls_back_to_local_index(tmp_path:
     )
     assert len(bilingual) == 1
     assert bilingual[0].kind == "paper"
+
+
+async def test_section_aware_fts_downranks_references_and_appendix(tmp_path: Path) -> None:
+    store = LocalIndexStore(tmp_path / "sections.db")
+    await store.init()
+    project = Project(project_id="proj_sec", title="Section Rank", scope_id="scope_sec")
+    await store.create_project(project)
+
+    parsed = parse_markdown(
+        "# Memory Paper\n\n"
+        "## References\n"
+        "Hierarchical memory hierarchical memory hierarchical memory benchmark paper.\n\n"
+        "## Appendix F Baseline Details\n"
+        "Hierarchical memory benchmark implementation hyperparameters.\n\n"
+        "## 3. Method\n"
+        "Our hierarchical memory architecture separates episodic and note memory.\n"
+    )
+    anchors = build_source_anchors(
+        parsed, project_id="proj_sec", scope_id="scope_sec", kind="paper", doc_id="arxiv:2601.1"
+    )
+    await store.upsert_anchors(anchors)
+
+    ranked = await store.search_anchors_fts(
+        "proj_sec", "hierarchical memory", kind="paper", limit=3
+    )
+    assert len(ranked) == 3
+    assert "3. Method" in ranked[0].section_path
+    assert "References" in ranked[-1].section_path or "Appendix" in ranked[-1].section_path

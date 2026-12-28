@@ -36,7 +36,7 @@ class DirectSearchRequest(BaseModel):
 
 class IngestPaperRequest(BaseModel):
     paper_id: str = Field(..., min_length=1)
-    flush_memory: bool = True
+    flush_memory: bool = False
 
 
 def create_app(

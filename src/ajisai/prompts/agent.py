@@ -11,7 +11,8 @@ Decompose the user's task (and optional draft paper) into 2-4 focused subtasks a
 
 # The orchestrator uses the coverage verdict to stop or retry with the proposed queries.
 EVALUATOR_SYSTEM_PROMPT = """Evaluate whether the recalled literature anchors sufficiently cover the research objective to support grounded augmentation, comparison, and rewriting.
-If coverage is insufficient, propose 1-2 sharper rewritten English search queries."""
+If coverage is insufficient, propose 1-2 sharper rewritten English search queries in `rewritten_queries`.
+Each rewritten query MUST be a concise 4-8 keyword academic search query suitable for arXiv and OpenAlex (never a full sentence or natural-language instruction)."""
 
 # Filter raw search hits before expensive PDF download and parsing.
 PAPER_SELECTOR_SYSTEM_PROMPT = """You are an academic literature triage specialist.

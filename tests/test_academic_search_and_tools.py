@@ -139,6 +139,9 @@ async def test_federated_search_deduplicates_and_controlled_tools_ingest_pdf(tmp
         assert ingest_res.data["ingested_mode"] == "pdf"
         assert ingest_res.data["anchor_count"] >= 1
         assert ingest_res.data["synced_to_powercontext"] == ingest_res.data["anchor_count"]
+        assert ingest_res.data["paper_card_remembered"] is True
+        assert fake_pc.flushed_scopes == []  # Avoids slow synchronous full-PDF flush by default
+        assert any("arxiv:2405.12345" in r.text for r in fake_pc.remembered)
 
         # Tool 4: Recall memory
         recall_res = await registry.invoke("recall_memory", ctx, query="Recall@5 query rewriting")
