@@ -208,3 +208,75 @@ async def test_arxiv_client_retries_on_http_429_rate_limit() -> None:
     assert len(papers) == 1
     assert papers[0].paper_id == "arxiv:2405.12345"
     assert route.call_count == 2
+
+
+@respx.mock
+async def test_trace_paper_references_batches_openalex_referenced_works(tmp_path: Path) -> None:
+    seed_json = {
+        "id": "https://openalex.org/W100",
+        "display_name": "Tree Search Agent",
+        "publication_year": 2024,
+        "cited_by_count": 50,
+        "ids": {"arxiv": "https://arxiv.org/abs/2401.10000"},
+        "referenced_works": ["https://openalex.org/W22100", "https://openalex.org/W20050"],
+    }
+    batch_json = {
+        "results": [
+            {
+                "id": "https://openalex.org/W22100",
+                "display_name": "ReAct: Synergizing Reasoning and Acting in Language Models",
+                "publication_year": 2023,
+                "cited_by_count": 4000,
+                "ids": {"arxiv": "https://arxiv.org/abs/2210.03629"},
+            },
+            {
+                "id": "https://openalex.org/W20050",
+                "display_name": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+                "publication_year": 2020,
+                "cited_by_count": 8000,
+                "ids": {"arxiv": "https://arxiv.org/abs/2005.11401"},
+            },
+        ]
+    }
+    respx.get(f"{OpenAlexClient.BASE_URL}/W100").mock(
+        return_value=httpx.Response(200, json=seed_json)
+    )
+    batch_route = respx.get(OpenAlexClient.BASE_URL).mock(
+        return_value=httpx.Response(200, json=batch_json)
+    )
+
+    settings = Settings(data_dir=tmp_path / ".ajisai")
+    store = LocalIndexStore(settings.db_path)
+    await store.init()
+    project = Project(project_id="proj_refs", title="Refs Test", scope_id="scope_refs")
+    await store.create_project(project)
+    bridge = PowerContextBridge(settings, store, client=FakePowerContextClient())  # type: ignore[arg-type]
+
+    async with httpx.AsyncClient() as http_client:
+        aggregator = AcademicSearchAggregator(
+            settings,
+            arxiv_client=ArxivClient(http_client=http_client),
+            openalex_client=OpenAlexClient(http_client=http_client),
+        )
+        registry = ToolRegistry()
+        ctx = ToolContext(
+            project_id=project.project_id,
+            scope_id=project.scope_id,
+            settings=settings,
+            local_index=store,
+            memory_bridge=bridge,
+            search_aggregator=aggregator,
+            http_client=http_client,
+        )
+        res = await registry.invoke(
+            "trace_paper_references", ctx, paper_ids=["openalex:W100"], max_results=5
+        )
+
+    assert res.ok is True
+    assert res.data["count"] == 2
+    assert batch_route.call_count == 1
+    assert batch_route.calls[0].request.url.params["filter"] == "openalex:W22100|W20050"
+    ids = {p["paper_id"] for p in res.data["papers"]}
+    assert ids == {"arxiv:2210.03629", "arxiv:2005.11401"}
+    stored = await store.get_paper(project.project_id, "arxiv:2210.03629")
+    assert stored is not None

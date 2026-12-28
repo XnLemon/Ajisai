@@ -3,6 +3,7 @@
   "tool.inspect_user_draft": "Inspect draft",
   "tool.search_papers": "Search papers",
   "tool.get_paper_details": "Read paper details",
+  "tool.trace_paper_references": "Trace paper references",
   "tool.download_and_ingest_paper": "Fetch and parse paper",
   "tool.recall_memory": "Retrieve memories and evidence",
   "tool.compare_papers": "Compare papers",

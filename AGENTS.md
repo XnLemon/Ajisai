@@ -29,6 +29,7 @@ Mirror active core modules plus an acceptance layer under `tests/` (only create 
 - `tests/ingestion/`: document parsing and anchor provenance behavior.
 - `tests/memory/`: PowerContext integration, fail-open, recall, and ranking regressions.
 - `tests/tools/`: federated search deduplication/RRF regressions and controlled tools.
+- `tests/agent/`: 4-state evidence-driven loop, reference tracing, and strict-mode regressions.
 - `tests/providers/`: OpenAI-compatible transport and provider boundary regressions.
 - `tests/text/`: locale catalog contracts, prompt injection safety, and CLI presentation behavior.
 - `tests/eval/`: 3-way evaluation harness and Hydrangea Ink chart rendering behavior.

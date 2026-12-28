@@ -21,7 +21,7 @@ def format_progress(event: TraceEvent, locale: Locale = DEFAULT_LOCALE) -> str:
         if kind == "tool_called" and tool == "search_papers":
             key = "progress.search"
             values = {"query": (data.get("arguments") or {}).get("query", "")}
-        elif kind == "tool_succeeded" and tool == "search_papers" and "count" in summary:
+        elif kind == "tool_succeeded" and tool in {"search_papers", "trace_paper_references"} and "count" in summary:
             key = "progress.found"
             values = {"count": summary["count"]}
         elif kind == "tool_succeeded" and tool == "recall_memory" and "anchor_count" in summary:

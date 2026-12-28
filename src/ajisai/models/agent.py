@@ -5,12 +5,26 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ajisai.locales import Locale
 from ajisai.models.domain import ResolvedCitation, utc_now
 
 WorkflowAction = Literal["augment", "compare", "rewrite"]
+
+EvidenceStatus = Literal[
+    "sufficient",
+    "insufficient_evidence",
+    "conflicting_evidence",
+    "coverage_gap",
+]
+
+ReplanAction = Literal[
+    "stop",
+    "expand_search",
+    "trace_references",
+    "cross_verify",
+]
 
 TraceEventType = Literal[
     "run_started",
@@ -49,6 +63,10 @@ class ResearchTaskRequest(BaseModel):
         default=None,
         description="Optional report/fallback label locale override (defaults to server locale).",
     )
+    strict_llm: bool = Field(
+        default=False,
+        description="When true (benchmark mode), fail loudly instead of falling back on LLM errors.",
+    )
 
 
 class SubTask(BaseModel):
@@ -73,12 +91,58 @@ class ResearchPlan(BaseModel):
 
 
 class EvaluationResult(BaseModel):
-    """Self-evaluation judgment deciding whether to proceed or replan."""
+    """Self-evaluation judgment deciding whether to stop, expand search, trace refs, or cross-verify."""
 
     sufficient: bool
+    status: EvidenceStatus | None = None
+    recommended_action: ReplanAction | None = None
     coverage_score: float = Field(ge=0.0, le=1.0)
     missing_aspects: list[str] = Field(default_factory=list)
+    conflicts_detected: list[str] = Field(default_factory=list)
     rewritten_queries: list[str] = Field(default_factory=list)
+    seed_paper_ids: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+
+    @model_validator(mode="after")
+    def _normalize_decision(self) -> EvaluationResult:
+        if self.status is None:
+            if self.sufficient:
+                self.status = "sufficient"
+            elif self.conflicts_detected:
+                self.status = "conflicting_evidence"
+            elif self.missing_aspects:
+                self.status = "coverage_gap"
+            else:
+                self.status = "insufficient_evidence"
+        if self.recommended_action is None:
+            if self.sufficient or self.status == "sufficient":
+                self.recommended_action = "stop"
+            elif self.status == "conflicting_evidence":
+                self.recommended_action = "cross_verify"
+            elif self.seed_paper_ids:
+                self.recommended_action = "trace_references"
+            else:
+                self.recommended_action = "expand_search"
+        return self
+
+
+class RoundDecision(BaseModel):
+    """Auditable per-round decision record quantifying marginal evidence gain."""
+
+    round_index: int
+    status: EvidenceStatus
+    action: ReplanAction
+    coverage_score: float = Field(ge=0.0, le=1.0)
+    papers_before: int = 0
+    papers_after: int = 0
+    anchors_before: int = 0
+    anchors_after: int = 0
+    new_papers_delta: int = 0
+    new_anchors_delta: int = 0
+    missing_aspects: list[str] = Field(default_factory=list)
+    conflicts_detected: list[str] = Field(default_factory=list)
+    rewritten_queries: list[str] = Field(default_factory=list)
+    seed_paper_ids: list[str] = Field(default_factory=list)
     reasoning: str = ""
 
 
@@ -171,6 +235,13 @@ class RunMetrics(BaseModel):
     traceability_rate: float = 0.0
     memory_backend: str = "powercontext"
     duration_ms: int = 0
+    llm_ms: int = 0
+    search_io_ms: int = 0
+    pdf_ingest_ms: int = 0
+    memory_ms: int = 0
+    replan_new_papers: int = 0
+    replan_new_anchors: int = 0
+    round_decisions: list[RoundDecision] = Field(default_factory=list)
 
 
 class ResearchRunResult(BaseModel):

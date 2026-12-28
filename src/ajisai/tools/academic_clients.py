@@ -223,6 +223,46 @@ class OpenAlexClient:
         data = await self._get_json(f"{self.BASE_URL}/{identifier}", params=params)
         return self._parse_work(data)
 
+    async def get_referenced_papers(
+        self, paper: PaperRecord, *, max_results: int = 10
+    ) -> list[PaperRecord]:
+        """Resolve OpenAlex `referenced_works` for a seed paper in one batched filter call."""
+        ref_ids = list(paper.metadata.get("referenced_works") or [])
+        if not ref_ids:
+            resolved: PaperRecord | None = None
+            lookup = paper.openalex_id or paper.doi
+            if lookup:
+                resolved = await self.get_by_id(lookup)
+            elif paper.title.strip():
+                hits = await self.search(paper.title.strip(), max_results=1)
+                resolved = hits[0] if hits else None
+            if resolved is not None:
+                ref_ids = list(resolved.metadata.get("referenced_works") or [])
+
+        clean_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_ref in ref_ids:
+            wid = str(raw_ref).rsplit("/", 1)[-1].removeprefix("openalex:").strip()
+            if wid and wid.startswith("W") and wid not in seen:
+                seen.add(wid)
+                clean_ids.append(wid)
+            if len(clean_ids) >= 25:
+                break
+        if not clean_ids:
+            return []
+
+        params: dict[str, Any] = {
+            "filter": f"openalex:{'|'.join(clean_ids)}",
+            "per-page": min(25, max(max_results * 2, 15)),
+            "sort": "cited_by_count:desc",
+        }
+        if self._mailto:
+            params["mailto"] = self._mailto
+        data = await self._get_json(self.BASE_URL, params=params)
+        results = data.get("results") or []
+        parsed = [p for item in results if (p := self._parse_work(item)) is not None]
+        return parsed[:max_results]
+
     async def _get_json(self, url: str, *, params: dict[str, Any]) -> dict[str, Any]:
         headers = {"User-Agent": "AjisaiResearchAgent/0.1"}
         if self._http_client is not None:
@@ -278,6 +318,12 @@ class OpenAlexClient:
         year = item.get("publication_year")
         citation_count = item.get("cited_by_count")
 
+        ref_ids = [
+            str(ref).rsplit("/", 1)[-1]
+            for ref in (item.get("referenced_works") or [])
+            if ref
+        ][:40]
+
         canonical_id = (
             f"arxiv:{arxiv_id}"
             if arxiv_id
@@ -298,6 +344,7 @@ class OpenAlexClient:
             pdf_url=pdf_url,
             citation_count=int(citation_count) if isinstance(citation_count, int) else None,
             source_provider="openalex",
+            metadata={"referenced_works": ref_ids} if ref_ids else {},
         )
 
 
@@ -454,6 +501,27 @@ def merge_and_deduplicate_papers(
                             else paper.citation_count
                         )
                     ),
+                    "metadata": {
+                        **existing.metadata,
+                        **paper.metadata,
+                        **(
+                            {
+                                "referenced_works": list(
+                                    dict.fromkeys(
+                                        [
+                                            *(existing.metadata.get("referenced_works") or []),
+                                            *(paper.metadata.get("referenced_works") or []),
+                                        ]
+                                    )
+                                )[:40]
+                            }
+                            if (
+                                existing.metadata.get("referenced_works")
+                                or paper.metadata.get("referenced_works")
+                            )
+                            else {}
+                        ),
+                    },
                 }
             )
             by_key[key] = merged
@@ -554,3 +622,15 @@ class AcademicSearchAggregator:
             return await self.arxiv.get_by_id(paper_id)
         except Exception:
             return None
+
+    async def get_references(
+        self, paper: PaperRecord, *, max_results: int = 8
+    ) -> tuple[list[PaperRecord], list[str]]:
+        """Trace referenced papers for a seed work via OpenAlex with graceful warning reporting."""
+        try:
+            refs = await self.openalex.get_referenced_papers(paper, max_results=max_results)
+            return refs, []
+        except Exception as exc:
+            reason = str(exc) or type(exc).__name__
+            logger.warning("OpenAlex reference lookup failed for paper=%r: %s", paper.paper_id, reason)
+            return [], [f"openalex_refs: {reason}"]

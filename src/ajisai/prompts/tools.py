@@ -11,6 +11,10 @@ TOOL_DESCRIPTIONS = {
         "Persists discovered paper metadata into the project catalog."
     ),
     "get_paper_details": "Fetch full metadata, abstract, PDF link, and ingestion status for a paper_id.",
+    "trace_paper_references": (
+        "Trace backward through OpenAlex referenced_works from 1-3 seed papers to recover "
+        "foundational or co-cited papers missed by keyword search."
+    ),
     "download_and_ingest_paper": (
         "Download a paper PDF (or fall back to its abstract if PDF is unavailable), "
         "parse sections and page anchors, push Content Sources to PowerContext, "

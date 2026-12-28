@@ -240,7 +240,7 @@ async def run_citeme_ajisai_agent(
         _ReplanQueries,
     )
 
-    if not eval_res.sufficient and eval_res.rewritten_queries:
+    if not eval_res.sufficient and (eval_res.rewritten_queries or round1_list):
         replan_count = 1
         for rq in eval_res.rewritten_queries[:2]:
             tool_calls += 1
@@ -248,6 +248,17 @@ async def run_citeme_ajisai_agent(
                 more, _ = await search.search(rq.strip(), max_results=max_results)
                 ok_calls += 1
                 for p in more:
+                    seen.setdefault(p.paper_id, p)
+            except Exception:
+                pass
+        # Citation-backward tracing recovers foundational papers cited by follow-ups
+        for seed in round1_list[:2]:
+            tool_calls += 1
+            try:
+                refs, ref_warns = await search.get_references(seed, max_results=max_results)
+                if not ref_warns or refs:
+                    ok_calls += 1
+                for p in refs:
                     seen.setdefault(p.paper_id, p)
             except Exception:
                 pass
@@ -549,8 +560,11 @@ async def run_scholarqa_arm(
             max_papers=max_papers,
             max_replan_rounds=1,
             locale="en-US",
+            strict_llm=True,
         )
         run = await service.run_research(project.project_id, req)
+        if run.status == "failed":
+            raise RuntimeError(run.error or "Ajisai research run failed")
         cited_ids = [c.source_id for c in run.citations if c.verified]
         cited_map = (
             await service.local_index.get_anchors_by_ids(cited_ids) if cited_ids else {}

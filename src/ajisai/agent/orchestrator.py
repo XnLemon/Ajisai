@@ -16,9 +16,11 @@ from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.powercontext_bridge import PowerContextBridge
 from ajisai.models.agent import (
     EvaluationResult,
+    ReplanAction,
     ResearchPlan,
     ResearchRunResult,
     ResearchTaskRequest,
+    RoundDecision,
     RunMetrics,
     SubTask,
     TraceEvent,
@@ -154,6 +156,12 @@ class ResearchAgentOrchestrator:
             metrics.total_tool_calls += 1
             await emit("tool_called", {"tool": name, "arguments": kwargs})
             result = await self._tools.invoke(name, tool_ctx, **kwargs)
+            if name in {"search_papers", "trace_paper_references", "get_paper_details"}:
+                metrics.search_io_ms += result.duration_ms
+            elif name == "download_and_ingest_paper":
+                metrics.pdf_ingest_ms += result.duration_ms
+            elif name == "recall_memory":
+                metrics.memory_ms += result.duration_ms
             if result.ok:
                 metrics.successful_tool_calls += 1
                 await emit(
@@ -199,39 +207,69 @@ class ResearchAgentOrchestrator:
                     draft_summary_data = inspect_res.data
 
             # Step 2: Autonomous Plan generation
-            plan = await self._create_plan(request, draft, draft_summary_data)
+            t_llm = time.perf_counter()
+            plan = await self._create_plan(
+                request, draft, draft_summary_data, strict_llm=request.strict_llm
+            )
+            metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
             run_result.plan = plan
             await self._local_index.save_run(run_result)
             await emit("plan_created", plan.model_dump(mode="json"))
 
-            # Step 3: Iterative Search -> Ingest -> Evaluate -> Replan loop
+            # Step 3: Iterative Search / Trace -> Ingest -> 4-State Evaluate -> Replan loop
             discovered_paper_ids: list[str] = []
             ingested_paper_ids: list[str] = []
+            ingested_paper_meta: list[dict[str, Any]] = []
+            total_paper_anchors = 0
             active_queries = list(plan.search_queries)
+            pending_action: ReplanAction = "expand_search"
+            pending_seed_ids: list[str] = []
             missing_aspects: list[str] = list(plan.draft_gaps_hypothesized)
             max_replan = min(request.max_replan_rounds, self._settings.max_replan_rounds)
 
             for round_idx in range(max_replan + 1):
-                # 3a. Execute paper search across planned/rewritten queries
+                papers_before = len(ingested_paper_ids)
+                anchors_before = total_paper_anchors
                 round_candidates: list[dict[str, Any]] = []
-                for q in active_queries[:3]:
-                    if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
-                        break
-                    search_res = await call_tool(
-                        "search_papers",
-                        query=q,
+
+                # 3a. Backward-trace references when requested by evaluator
+                if (
+                    pending_action in {"trace_references", "cross_verify"}
+                    and pending_seed_ids
+                    and metrics.total_tool_calls < self._settings.max_tool_calls_per_run
+                ):
+                    trace_res = await call_tool(
+                        "trace_paper_references",
+                        paper_ids=pending_seed_ids[:2],
                         max_results=self._settings.max_papers_per_search,
                     )
-                    if search_res.ok:
-                        for p in search_res.data.get("papers", []):
+                    if trace_res.ok:
+                        for p in trace_res.data.get("papers", []):
                             pid = p["paper_id"]
                             if pid not in discovered_paper_ids:
                                 discovered_paper_ids.append(pid)
                             round_candidates.append(p)
 
+                # 3b. Execute paper search across planned/rewritten queries
+                if not (pending_action == "trace_references" and not active_queries):
+                    for q in active_queries[:3]:
+                        if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
+                            break
+                        search_res = await call_tool(
+                            "search_papers",
+                            query=q,
+                            max_results=self._settings.max_papers_per_search,
+                        )
+                        if search_res.ok:
+                            for p in search_res.data.get("papers", []):
+                                pid = p["paper_id"]
+                                if pid not in discovered_paper_ids:
+                                    discovered_paper_ids.append(pid)
+                                round_candidates.append(p)
+
                 metrics.papers_found = len(discovered_paper_ids)
 
-                # 3b. Select & ingest most relevant un-ingested papers, reserving slots for replan
+                # 3c. Select & ingest most relevant un-ingested papers, reserving slots for replan
                 remaining_budget = max(0, request.max_papers - len(ingested_paper_ids))
                 if round_idx == 0 and max_replan > 0 and request.max_papers >= 3:
                     reserved_for_replan = min(2, max(1, request.max_papers // 3))
@@ -239,20 +277,35 @@ class ResearchAgentOrchestrator:
                 else:
                     round_ingest_limit = remaining_budget
 
+                t_llm = time.perf_counter()
                 candidates_to_ingest = await self._select_papers_to_ingest(
                     objective=plan.objective,
                     missing_aspects=missing_aspects,
                     round_candidates=round_candidates,
                     already_ingested=set(ingested_paper_ids),
                     limit=round_ingest_limit,
+                    strict_llm=request.strict_llm,
                 )
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
 
+                candidate_meta = {p["paper_id"]: p for p in round_candidates if p.get("paper_id")}
                 for pid in candidates_to_ingest:
                     if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
                         break
                     ingest_res = await call_tool("download_and_ingest_paper", paper_id=pid)
                     if ingest_res.ok:
-                        ingested_paper_ids.append(pid)
+                        if pid not in ingested_paper_ids:
+                            ingested_paper_ids.append(pid)
+                            meta = candidate_meta.get(pid) or {}
+                            ingested_paper_meta.append(
+                                {
+                                    "paper_id": pid,
+                                    "title": ingest_res.data.get("title") or meta.get("title", ""),
+                                    "year": meta.get("year"),
+                                }
+                            )
+                        if not ingest_res.data.get("already_ingested"):
+                            total_paper_anchors += int(ingest_res.data.get("anchor_count", 0))
                         metrics.papers_ingested = len(ingested_paper_ids)
                         metrics.memory_backend = str(
                             ingest_res.data.get("memory_backend", metrics.memory_backend)
@@ -268,7 +321,7 @@ class ResearchAgentOrchestrator:
                             },
                         )
 
-                # 3c. Recall external paper anchors using English + task queries and evaluate coverage
+                # 3d. Recall external paper anchors using English + task queries and evaluate coverage
                 recall_query = _build_bilingual_recall_query(
                     request.task, request.target_section, plan.search_queries
                 )
@@ -281,32 +334,91 @@ class ResearchAgentOrchestrator:
                 if recall_res.ok and recall_res.data.get("backend"):
                     metrics.memory_backend = str(recall_res.data["backend"])
 
+                t_llm = time.perf_counter()
                 evaluation = await self._evaluate_coverage(
                     request=request,
                     plan=plan,
                     ingested_paper_ids=ingested_paper_ids,
                     recalled_anchors=recall_res.data.get("anchors", []) if recall_res.ok else [],
                     locale=effective_locale,
+                    ingested_papers=ingested_paper_meta,
+                    strict_llm=request.strict_llm,
+                )
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
+
+                papers_after = len(ingested_paper_ids)
+                anchors_after = total_paper_anchors
+                new_papers_delta = papers_after - papers_before
+                new_anchors_delta = anchors_after - anchors_before
+                if round_idx > 0:
+                    metrics.replan_new_papers += new_papers_delta
+                    metrics.replan_new_anchors += new_anchors_delta
+
+                decision_status = evaluation.status or (
+                    "sufficient" if evaluation.sufficient else "insufficient_evidence"
+                )
+                decision_action = evaluation.recommended_action or (
+                    "stop" if evaluation.sufficient else "expand_search"
+                )
+                metrics.round_decisions.append(
+                    RoundDecision(
+                        round_index=round_idx + 1,
+                        status=decision_status,
+                        action=decision_action,
+                        coverage_score=evaluation.coverage_score,
+                        papers_before=papers_before,
+                        papers_after=papers_after,
+                        anchors_before=anchors_before,
+                        anchors_after=anchors_after,
+                        new_papers_delta=new_papers_delta,
+                        new_anchors_delta=new_anchors_delta,
+                        missing_aspects=list(evaluation.missing_aspects),
+                        conflicts_detected=list(evaluation.conflicts_detected),
+                        rewritten_queries=list(evaluation.rewritten_queries),
+                        seed_paper_ids=list(evaluation.seed_paper_ids),
+                        reasoning=evaluation.reasoning,
+                    )
                 )
                 await emit(
                     "evaluation_completed",
-                    {"round": round_idx + 1, **evaluation.model_dump(mode="json")},
+                    {
+                        "round": round_idx + 1,
+                        "new_papers_delta": new_papers_delta,
+                        "new_anchors_delta": new_anchors_delta,
+                        **evaluation.model_dump(mode="json"),
+                    },
                 )
 
-                if evaluation.sufficient or round_idx >= max_replan:
+                if (
+                    evaluation.sufficient
+                    or decision_status == "sufficient"
+                    or decision_action == "stop"
+                    or round_idx >= max_replan
+                ):
                     break
 
-                # 3d. Replan with rewritten queries
-                metrics.replan_count += 1
+                # 3e. Replan with rewritten queries and/or citation-backward seed papers
+                known_ids = set(discovered_paper_ids) | set(ingested_paper_ids)
                 rewritten = [q.strip() for q in evaluation.rewritten_queries if q.strip()]
-                if not rewritten:
+                next_seeds = [pid for pid in evaluation.seed_paper_ids if pid in known_ids]
+                if decision_action == "trace_references" and not next_seeds:
+                    next_seeds = ingested_paper_ids[:2] or discovered_paper_ids[:2]
+                if not rewritten and not next_seeds:
                     break
+
+                metrics.replan_count += 1
+                pending_action = decision_action
+                pending_seed_ids = next_seeds
                 active_queries = rewritten
-                missing_aspects = list(evaluation.missing_aspects)
+                missing_aspects = list(evaluation.missing_aspects or evaluation.conflicts_detected)
                 plan = plan.model_copy(
                     update={
                         "revision": plan.revision + 1,
-                        "search_queries": list(dict.fromkeys([*plan.search_queries, *rewritten])),
+                        "search_queries": (
+                            list(dict.fromkeys([*plan.search_queries, *rewritten]))
+                            if rewritten
+                            else plan.search_queries
+                        ),
                     }
                 )
                 run_result.plan = plan
@@ -315,8 +427,12 @@ class ResearchAgentOrchestrator:
                     {
                         "round": round_idx + 1,
                         "revision": plan.revision,
+                        "status": decision_status,
+                        "action": decision_action,
                         "missing_aspects": evaluation.missing_aspects,
+                        "conflicts_detected": evaluation.conflicts_detected,
                         "rewritten_queries": rewritten,
+                        "seed_paper_ids": next_seeds,
                     },
                 )
 
@@ -324,6 +440,7 @@ class ResearchAgentOrchestrator:
             final_recall_query = _build_bilingual_recall_query(
                 request.task, request.target_section, plan.search_queries
             )
+            t_mem = time.perf_counter()
             shared_bundle = await self._memory_bridge.recall(
                 project.project_id,
                 scope_id,
@@ -347,12 +464,14 @@ class ResearchAgentOrchestrator:
                 for anchor in draft_anchors:
                     anchors_by_id.setdefault(anchor.source_id, anchor)
             shared_bundle = shared_bundle.model_copy(update={"anchors": list(anchors_by_id.values())})
+            metrics.memory_ms += int((time.perf_counter() - t_mem) * 1000)
             metrics.memory_backend = shared_bundle.backend
 
             # Step 5: Execute requested paper-assistance workflows (augment / compare / rewrite)
             all_citations: list[ResolvedCitation] = []
 
             if "augment" in request.actions:
+                t_llm = time.perf_counter()
                 augment_out = await run_augment_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -365,6 +484,7 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.augment = augment_out
                 for sug in augment_out.suggestions:
                     all_citations.extend(sug.citations)
@@ -374,6 +494,7 @@ class ResearchAgentOrchestrator:
                 )
 
             if "compare" in request.actions:
+                t_llm = time.perf_counter()
                 compare_out = await run_compare_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -386,6 +507,7 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.compare = compare_out
                 for row in compare_out.rows:
                     all_citations.extend(row.citations)
@@ -395,6 +517,7 @@ class ResearchAgentOrchestrator:
                 )
 
             if "rewrite" in request.actions:
+                t_llm = time.perf_counter()
                 rewrite_out = await run_rewrite_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -407,6 +530,7 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.rewrite = rewrite_out
                 for edit in rewrite_out.edits:
                     all_citations.extend(edit.citations)
@@ -424,12 +548,14 @@ class ResearchAgentOrchestrator:
             if run_result.rewrite and run_result.rewrite.summary:
                 takeaway_parts.append(f"Rewrite: {run_result.rewrite.summary}")
             if takeaway_parts:
+                t_mem = time.perf_counter()
                 await self._memory_bridge.remember_finding(
                     scope_id,
                     text=f"[Task: {request.task}] " + " | ".join(takeaway_parts),
                     kind="fact",
                     reason=f"Ajisai run {rid} research synthesis",
                 )
+                metrics.memory_ms += int((time.perf_counter() - t_mem) * 1000)
 
             # Finalize deduplicated citations & quantitative metrics
             dedup_citations: dict[str, ResolvedCitation] = {}
@@ -483,6 +609,7 @@ class ResearchAgentOrchestrator:
         round_candidates: list[dict[str, Any]],
         already_ingested: set[str],
         limit: int,
+        strict_llm: bool = False,
     ) -> list[str]:
         if limit <= 0:
             return []
@@ -520,6 +647,8 @@ class ResearchAgentOrchestrator:
             if picked:
                 return picked
         except Exception as exc:
+            if strict_llm:
+                raise
             logger.warning("Paper selection fallback to RRF order: %s", exc)
 
         return [c["paper_id"] for c in unique_candidates[:limit]]
@@ -529,6 +658,8 @@ class ResearchAgentOrchestrator:
         request: ResearchTaskRequest,
         draft: DraftDocument | None,
         draft_summary: dict[str, Any],
+        *,
+        strict_llm: bool = False,
     ) -> ResearchPlan:
         messages = [
             ChatMessage(role="system", content=PLANNER_SYSTEM_PROMPT),
@@ -543,6 +674,8 @@ class ResearchAgentOrchestrator:
                 plan.search_queries = [request.task]
             return plan
         except Exception as exc:
+            if strict_llm:
+                raise
             logger.warning("Planner structured output failed; using deterministic fallback plan: %s", exc)
             return ResearchPlan(
                 objective=request.task,
@@ -565,10 +698,14 @@ class ResearchAgentOrchestrator:
         ingested_paper_ids: list[str],
         recalled_anchors: list[dict[str, Any]],
         locale: Locale,
+        ingested_papers: list[dict[str, Any]] | None = None,
+        strict_llm: bool = False,
     ) -> EvaluationResult:
         if not ingested_paper_ids and not recalled_anchors:
             return EvaluationResult(
                 sufficient=False,
+                status="insufficient_evidence",
+                recommended_action="expand_search",
                 coverage_score=0.0,
                 missing_aspects=[translate("evaluation.no_papers", locale=locale)],
                 rewritten_queries=[f"{request.task} survey", f"{request.task} benchmark"],
@@ -584,16 +721,21 @@ class ResearchAgentOrchestrator:
                     count=len(ingested_paper_ids),
                     max_papers=request.max_papers,
                     anchors=recalled_anchors,
+                    ingested_papers=ingested_papers,
                 ),
             ),
         ]
         try:
             return await self._llm.structured_output(messages, EvaluationResult)
         except Exception as exc:
+            if strict_llm:
+                raise
             logger.warning("Evaluator structured output failed; using heuristic coverage check: %s", exc)
             enough = len(ingested_paper_ids) >= min(2, request.max_papers)
             return EvaluationResult(
                 sufficient=enough,
+                status="sufficient" if enough else "coverage_gap",
+                recommended_action="stop" if enough else "expand_search",
                 coverage_score=min(1.0, len(ingested_paper_ids) / max(1, request.max_papers)),
                 missing_aspects=[] if enough else [translate("evaluation.more", locale=locale)],
                 rewritten_queries=[] if enough else [f"{request.task} method evaluation"],
@@ -605,6 +747,11 @@ def _summarize_tool_data(tool_name: str, data: dict[str, Any]) -> dict[str, Any]
     """Keep SSE trace payloads compact while preserving key diagnostic metrics."""
     if tool_name == "search_papers":
         return {"query": data.get("query"), "count": data.get("count", 0)}
+    if tool_name == "trace_paper_references":
+        return {
+            "seed_paper_ids": data.get("seed_paper_ids", []),
+            "count": data.get("count", 0),
+        }
     if tool_name == "download_and_ingest_paper":
         return {
             "paper_id": data.get("paper_id"),

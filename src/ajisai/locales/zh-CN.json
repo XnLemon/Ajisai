@@ -3,6 +3,7 @@
   "tool.inspect_user_draft": "查看草稿",
   "tool.search_papers": "检索文献",
   "tool.get_paper_details": "查看论文详情",
+  "tool.trace_paper_references": "回溯论文参考文献",
   "tool.download_and_ingest_paper": "获取并解析论文",
   "tool.recall_memory": "查找相关记忆和原文",
   "tool.compare_papers": "对比论文",

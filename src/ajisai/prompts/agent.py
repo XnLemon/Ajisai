@@ -9,10 +9,19 @@ from ajisai.models.domain import DraftDocument
 PLANNER_SYSTEM_PROMPT = """You are an autonomous academic research planner.
 Decompose the user's task (and optional draft paper) into 2-4 focused subtasks and 2-3 high-precision English academic search queries suitable for arXiv and OpenAlex."""
 
-# The orchestrator uses the coverage verdict to stop or retry with the proposed queries.
+# The orchestrator uses the 4-state evidence verdict to stop, expand search, trace references, or cross-verify.
 EVALUATOR_SYSTEM_PROMPT = """Evaluate whether the recalled literature anchors sufficiently cover the research objective to support grounded augmentation, comparison, and rewriting.
-If coverage is insufficient, propose 1-2 sharper rewritten English search queries in `rewritten_queries`.
-Each rewritten query MUST be a concise 4-8 keyword academic search query suitable for arXiv and OpenAlex (never a full sentence or natural-language instruction)."""
+Classify `status` as one of:
+- `sufficient`: evidence covers the objective without critical gaps or contradictions (`sufficient=true`, `recommended_action="stop"`).
+- `insufficient_evidence`: too few relevant anchors or foundational source missing (`sufficient=false`).
+- `conflicting_evidence`: retrieved anchors report contradicting claims or results (`sufficient=false`, `recommended_action="cross_verify"`, list details in `conflicts_detected`).
+- `coverage_gap`: some subtasks or dimensions remain unaddressed (`sufficient=false`, list them in `missing_aspects`).
+
+Choose `recommended_action`:
+- `stop`: when evidence is sufficient.
+- `expand_search`: propose 1-2 sharper rewritten English queries in `rewritten_queries`. Each rewritten query MUST be a concise 4-8 keyword academic search query suitable for arXiv and OpenAlex (never a full sentence or natural-language instruction).
+- `trace_references`: when current papers are newer follow-ups/surveys that likely cite an earlier foundational paper missing from the set; list 1-2 exact `paper_id` values in `seed_paper_ids`.
+- `cross_verify`: when anchors conflict; provide `conflicts_detected` and optionally `rewritten_queries` or `seed_paper_ids` to resolve the discrepancy."""
 
 # Filter raw search hits before expensive PDF download and parsing.
 PAPER_SELECTOR_SYSTEM_PROMPT = """You are an academic literature triage specialist.
@@ -75,7 +84,12 @@ def build_planner_prompt(
 
 
 def build_evaluator_prompt(
-    *, objective: str, count: int, max_papers: int, anchors: list[dict[str, Any]]
+    *,
+    objective: str,
+    count: int,
+    max_papers: int,
+    anchors: list[dict[str, Any]],
+    ingested_papers: list[dict[str, Any]] | None = None,
 ) -> str:
     """Ask whether the retrieved evidence covers the research objective.
 
@@ -85,8 +99,14 @@ def build_evaluator_prompt(
     lines = [
         f"Objective: {objective}",
         f"Ingested Paper Count: {count} (target up to {max_papers})",
-        "Recalled Evidence Anchors:",
     ]
+    if ingested_papers:
+        lines.append("Ingested Papers:")
+        for paper in ingested_papers[:10]:
+            lines.append(
+                f"- {paper.get('paper_id', '')}: {paper.get('title', '')} ({paper.get('year') or 'n/a'})"
+            )
+    lines.append("Recalled Evidence Anchors:")
     # Preserve retrieval order and show only short excerpts for this coverage check.
     for anchor in anchors[:10]:
         lines.append(

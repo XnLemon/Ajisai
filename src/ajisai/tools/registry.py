@@ -23,7 +23,7 @@ from ajisai.prompts.tools import (
     build_extract_paper_prompt,
 )
 from ajisai.providers.base import ChatMessage, LLMProvider, ToolDefinition
-from ajisai.tools.academic_clients import AcademicSearchAggregator
+from ajisai.tools.academic_clients import AcademicSearchAggregator, merge_and_deduplicate_papers
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -456,6 +456,73 @@ class ComparePapersTool(ControlledTool):
         return {"compared_count": len(rows), "rows": rows}
 
 
+class TracePaperReferencesTool(ControlledTool):
+    """Tool 7: Backward-trace OpenAlex referenced_works from seed papers to catch foundational works."""
+
+    name = "trace_paper_references"
+    description = TOOL_DESCRIPTIONS[name]
+    parameters = {
+        "type": "object",
+        "properties": {
+            "paper_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "1-3 seed canonical paper_ids whose bibliographies should be traced.",
+            },
+            "max_results": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20},
+        },
+        "required": ["paper_ids"],
+    }
+
+    async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        raw_ids = [str(pid).strip() for pid in (kwargs.get("paper_ids") or []) if str(pid).strip()]
+        seed_ids = list(dict.fromkeys(raw_ids))[:3]
+        if not seed_ids:
+            raise ValueError("`paper_ids` must contain at least one seed paper_id.")
+        max_results = int(kwargs.get("max_results", ctx.settings.max_papers_per_search))
+
+        used_seeds: list[str] = []
+        ref_lists: list[list[PaperRecord]] = []
+        warnings: list[str] = []
+        for pid in seed_ids:
+            seed = await ctx.local_index.get_paper(ctx.project_id, pid)
+            if seed is None:
+                seed = await ctx.search_aggregator.get_details(pid)
+                if seed is None:
+                    warnings.append(f"seed_not_found: {pid}")
+                    continue
+                seed = await ctx.local_index.upsert_paper(ctx.project_id, seed)
+            used_seeds.append(seed.paper_id)
+            refs, ref_warns = await ctx.search_aggregator.get_references(
+                seed, max_results=max_results
+            )
+            if refs:
+                ref_lists.append(refs)
+            warnings.extend(ref_warns)
+
+        fused = merge_and_deduplicate_papers([], provider_lists=ref_lists)[:max_results]
+        for paper in fused:
+            await ctx.local_index.upsert_paper(ctx.project_id, paper)
+
+        return {
+            "seed_paper_ids": used_seeds,
+            "count": len(fused),
+            "warnings": warnings,
+            "papers": [
+                {
+                    "paper_id": p.paper_id,
+                    "title": p.title,
+                    "year": p.year,
+                    "venue": p.venue,
+                    "citation_count": p.citation_count,
+                    "has_pdf": bool(p.pdf_url),
+                    "abstract_preview": p.abstract[:300],
+                }
+                for p in fused
+            ],
+        }
+
+
 class ToolRegistry:
     """Registry that executes controlled tools with uniform error handling and latency metrics."""
 
@@ -469,6 +536,7 @@ class ToolRegistry:
         return [
             SearchPapersTool(),
             GetPaperDetailsTool(),
+            TracePaperReferencesTool(),
             DownloadAndIngestPaperTool(),
             RecallMemoryTool(),
             InspectUserDraftTool(),
