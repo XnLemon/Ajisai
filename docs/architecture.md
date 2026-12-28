@@ -44,39 +44,9 @@ Ajisai/
 
 ## 2. 核心架构与数据流
 
-```text
-           [CLI / 未来 Tauri Desktop & Android App]
-                             │ HTTP REST + SSE
-                             ▼
-                ┌─────────────────────────┐
-                │   Ajisai FastAPI Core   │
-                └────────────┬────────────┘
-                             │
-         ┌───────────────────┼───────────────────┐
-         ▼                   ▼                   ▼
-┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-│ Agent State     │ │ Controlled      │ │ Model Providers │
-│ Machine         │ │ Tool Registry   │ │ - OpenAI API    │
-│ Plan -> Execute │ │ 1. Search Papers│ │   (LLM + Embed) │
-│ -> Eval ->      │ │ 2. Paper Detail │ │ - Local Adapter │
-│ Replan + Trace  │ │ 3. Fetch&Parse  │ │   (BGE-M3/HTTP) │
-└────────┬────────┘ │ 4. Memory Recall│ └─────────────────┘
-         │          │ 5. Paper Compare│
-         │          └────────┬────────┘
-         │                   │
-         ▼                   ▼
-┌─────────────────────────────────────────────────────────┐
-│               Memory & Provenance Layer                 │
-│  ┌──────────────────────┐   ┌────────────────────────┐  │
-│  │ PowerContext Server  │   │ Ajisai Local SQLite    │  │
-│  │ (独立进程 HTTP SDK)   │◄─►│ - projects / drafts    │  │
-│  │ - Scope = project_id │   │ - papers / runs/traces │  │
-│  │ - Sources (原文片段)  │   │ - source_id -> Anchor  │  │
-│  │ - Atomic/Topic Memory│   │   (paper, §sec, p.N,   │  │
-│  │ - context/prepare    │   │    bbox, verbatim text)│  │
-│  └──────────────────────┘   └────────────────────────┘  │
-└─────────────────────────────────────────────────────────┘
-```
+![Ajisai 核心架构](assets/architecture.svg)
+
+> 图表由项目内统一视觉技能 [`.agents/skills/ajisai-figures`](../.agents/skills/ajisai-figures/SKILL.md)（Hydrangea Ink 规范）生成。
 
 ---
 
