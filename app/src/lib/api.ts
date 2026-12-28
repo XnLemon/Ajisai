@@ -1,13 +1,17 @@
 import type {
   DraftDocument,
+  FetchModelsResponse,
   HealthStatus,
   IngestSyncResult,
+  LocalGatewayInfo,
+  ModelConfig,
   PaperRecord,
   Project,
   ResearchRunResult,
   ResearchTaskRequest,
   TraceEvent,
   TraceEventType,
+  UpdateModelConfigRequest,
 } from "../types/ajisai.ts";
 
 const TRACE_EVENT_TYPES: TraceEventType[] = [
@@ -190,6 +194,95 @@ export class AjisaiApiClient {
     const hash = page && page > 0 ? `#page=${page}` : "";
     return `${this.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/draft-file/${encodeURIComponent(draftId)}${hash}`;
   }
+
+  async getModelConfig(): Promise<ModelConfig> {
+    return requestJson<ModelConfig>(`${this.baseUrl}/v1/settings/models`);
+  }
+
+  async updateModelConfig(req: UpdateModelConfigRequest): Promise<ModelConfig> {
+    return requestJson<ModelConfig>(`${this.baseUrl}/v1/settings/models`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    });
+  }
+
+  async fetchRemoteModels(
+    baseUrl: string,
+    apiKey?: string | null,
+  ): Promise<FetchModelsResponse> {
+    return requestJson<FetchModelsResponse>(`${this.baseUrl}/v1/settings/models/fetch`, {
+      method: "POST",
+      body: JSON.stringify({
+        base_url: baseUrl,
+        api_key: apiKey === undefined ? null : apiKey,
+      }),
+    });
+  }
+
+  async discoverLocalGateways(): Promise<LocalGatewayInfo[]> {
+    const data = await requestJson<{ gateways: LocalGatewayInfo[] }>(
+      `${this.baseUrl}/v1/settings/gateways/discover`,
+    );
+    return data.gateways;
+  }
+}
+
+function extractModelIds(body: unknown): string[] {
+  const ids = new Set<string>();
+  if (body && typeof body === "object") {
+    const obj = body as { data?: unknown; models?: unknown };
+    if (Array.isArray(obj.data)) {
+      for (const item of obj.data) {
+        if (item && typeof item === "object" && "id" in item && item.id) {
+          ids.add(String(item.id));
+        }
+      }
+    }
+    if (Array.isArray(obj.models)) {
+      for (const item of obj.models) {
+        if (item && typeof item === "object" && "name" in item && item.name) {
+          ids.add(String(item.name));
+        }
+      }
+    }
+  }
+  return Array.from(ids).sort();
+}
+
+/** Client-side fallback probe for Magpie/Ollama when the Python backend is offline. */
+export async function probeLocalGatewaysClient(): Promise<LocalGatewayInfo[]> {
+  const targets: Array<Pick<LocalGatewayInfo, "id" | "name" | "base_url" | "homepage">> = [
+    {
+      id: "magpie",
+      name: "Magpie",
+      base_url: "http://127.0.0.1:3425/v1",
+      homepage: "https://github.com/yetone/magpie",
+    },
+    {
+      id: "ollama",
+      name: "Ollama",
+      base_url: "http://127.0.0.1:11434/v1",
+      homepage: "https://ollama.com",
+    },
+  ];
+  return Promise.all(
+    targets.map(async (item) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 1200);
+      try {
+        const res = await fetch(`${item.base_url}/models`, { signal: controller.signal });
+        if (res.ok) {
+          const models = extractModelIds(await res.json());
+          return { ...item, reachable: true, models, model_count: models.length };
+        }
+      } catch {
+        // unreachable or blocked by CORS
+      } finally {
+        window.clearTimeout(timer);
+      }
+      return { ...item, reachable: false, models: [], model_count: 0 };
+    }),
+  );
 }
 
 export function subscribeRunEvents(

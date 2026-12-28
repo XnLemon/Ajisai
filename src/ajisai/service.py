@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+import httpx
 
 from ajisai.agent.orchestrator import EventCallback, ResearchAgentOrchestrator
 from ajisai.config import Settings, get_settings
@@ -44,6 +47,8 @@ class AjisaiService:
         self.local_index = local_index or LocalIndexStore(self.settings.db_path)
         self.memory_bridge = memory_bridge or PowerContextBridge(self.settings, self.local_index)
         self.search_aggregator = search_aggregator or AcademicSearchAggregator(self.settings)
+        if llm is None and embedding is None:
+            self._load_runtime_model_overrides()
         self.llm = llm or create_llm_provider(self.settings)
         self.embedding = embedding or create_embedding_provider(self.settings)
         self.tool_registry = tool_registry or ToolRegistry()
@@ -73,6 +78,223 @@ class AjisaiService:
             "db_path": str(self.local_index.db_path),
             "powercontext": pc,
         }
+
+    # --- Runtime Model Settings & Local Gateway Discovery ---
+
+    @property
+    def _runtime_model_config_path(self) -> Path:
+        return self.settings.data_dir / "runtime_models.json"
+
+    def _load_runtime_model_overrides(self) -> None:
+        path = self._runtime_model_config_path
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        allowed = {
+            "llm_provider",
+            "openai_base_url",
+            "openai_api_key",
+            "llm_model",
+            "embedding_provider",
+            "embedding_model",
+            "local_llm_base_url",
+            "local_llm_model",
+            "local_llm_api_key",
+        }
+        for key, value in data.items():
+            if key in allowed and value is not None:
+                setattr(self.settings, key, value)
+
+    @staticmethod
+    def _mask_api_key(key: str) -> str:
+        clean = key.strip()
+        if not clean:
+            return ""
+        if len(clean) <= 8:
+            return "***"
+        return f"{clean[:3]}...{clean[-4:]}"
+
+    def get_model_config(self) -> dict[str, Any]:
+        is_local = self.settings.llm_provider == "local"
+        base_url = (
+            self.settings.local_llm_base_url if is_local else self.settings.openai_base_url
+        )
+        raw_key = (
+            self.settings.local_llm_api_key if is_local else self.settings.openai_api_key
+        )
+        return {
+            "llm_provider": self.settings.llm_provider,
+            "base_url": base_url,
+            "llm_model": self.llm.model_name,
+            "embedding_provider": self.settings.embedding_provider,
+            "embedding_model": self.embedding.model_name,
+            "has_api_key": bool(raw_key and raw_key != "local"),
+            "api_key_preview": self._mask_api_key(raw_key if raw_key != "local" else ""),
+        }
+
+    def update_model_config(
+        self,
+        *,
+        llm_provider: Literal["openai", "local"] | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        llm_model: str | None = None,
+        embedding_provider: Literal["openai", "local"] | None = None,
+        embedding_model: str | None = None,
+    ) -> dict[str, Any]:
+        target_provider = llm_provider or self.settings.llm_provider
+        self.settings.llm_provider = target_provider
+
+        if target_provider == "local":
+            if base_url is not None and base_url.strip():
+                self.settings.local_llm_base_url = base_url.strip().rstrip("/")
+            if llm_model is not None and llm_model.strip():
+                self.settings.local_llm_model = llm_model.strip()
+            if api_key is not None:
+                self.settings.local_llm_api_key = api_key.strip() or "local"
+        else:
+            if base_url is not None and base_url.strip():
+                self.settings.openai_base_url = base_url.strip().rstrip("/")
+            if llm_model is not None and llm_model.strip():
+                self.settings.llm_model = llm_model.strip()
+            if api_key is not None:
+                self.settings.openai_api_key = api_key.strip()
+
+        if embedding_provider is not None:
+            self.settings.embedding_provider = embedding_provider
+        if embedding_model is not None and embedding_model.strip():
+            self.settings.embedding_model = embedding_model.strip()
+
+        self.llm = create_llm_provider(self.settings)
+        self.embedding = create_embedding_provider(self.settings)
+        self.orchestrator.llm = self.llm
+        self.orchestrator.settings = self.settings
+
+        payload = {
+            "llm_provider": self.settings.llm_provider,
+            "openai_base_url": self.settings.openai_base_url,
+            "openai_api_key": self.settings.openai_api_key,
+            "llm_model": self.settings.llm_model,
+            "embedding_provider": self.settings.embedding_provider,
+            "embedding_model": self.settings.embedding_model,
+            "local_llm_base_url": self.settings.local_llm_base_url,
+            "local_llm_model": self.settings.local_llm_model,
+            "local_llm_api_key": self.settings.local_llm_api_key,
+        }
+        self.settings.ensure_dirs()
+        self._runtime_model_config_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return self.get_model_config()
+
+    @staticmethod
+    def _extract_model_ids(body: Any) -> list[str]:
+        ids: list[str] = []
+        if isinstance(body, dict):
+            data = body.get("data")
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and item.get("id"):
+                        ids.append(str(item["id"]))
+            ollama_models = body.get("models")
+            if isinstance(ollama_models, list):
+                for item in ollama_models:
+                    if isinstance(item, dict) and item.get("name"):
+                        ids.append(str(item["name"]))
+        return sorted(set(ids))
+
+    async def fetch_remote_models(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        clean_url = base_url.strip().rstrip("/")
+        if not clean_url:
+            return {"ok": False, "base_url": "", "models": [], "error": "Base URL 不能为空"}
+
+        key = api_key.strip() if api_key is not None else ""
+        if api_key is None:
+            active_url = (
+                self.settings.local_llm_base_url
+                if self.settings.llm_provider == "local"
+                else self.settings.openai_base_url
+            ).rstrip("/")
+            if clean_url == active_url:
+                saved = (
+                    self.settings.local_llm_api_key
+                    if self.settings.llm_provider == "local"
+                    else self.settings.openai_api_key
+                )
+                if saved and saved != "local":
+                    key = saved
+
+        headers: dict[str, str] = {}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(f"{clean_url}/models", headers=headers)
+                if resp.status_code >= 400:
+                    return {
+                        "ok": False,
+                        "base_url": clean_url,
+                        "models": [],
+                        "error": f"HTTP {resp.status_code}: {resp.text[:160]}",
+                    }
+                models = self._extract_model_ids(resp.json())
+                return {"ok": True, "base_url": clean_url, "models": models}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "base_url": clean_url,
+                "models": [],
+                "error": str(exc),
+            }
+
+    async def discover_local_gateways(self) -> list[dict[str, Any]]:
+        candidates = [
+            {
+                "id": "magpie",
+                "name": "Magpie",
+                "base_url": "http://127.0.0.1:3425/v1",
+                "homepage": "https://github.com/yetone/magpie",
+            },
+            {
+                "id": "ollama",
+                "name": "Ollama",
+                "base_url": "http://127.0.0.1:11434/v1",
+                "homepage": "https://ollama.com",
+            },
+        ]
+
+        async def _probe(item: dict[str, str]) -> dict[str, Any]:
+            try:
+                async with httpx.AsyncClient(timeout=1.5) as client:
+                    resp = await client.get(f"{item['base_url']}/models")
+                    if resp.status_code < 400:
+                        models = self._extract_model_ids(resp.json())
+                        return {
+                            **item,
+                            "reachable": True,
+                            "models": models,
+                            "model_count": len(models),
+                        }
+            except Exception:
+                pass
+            return {
+                **item,
+                "reachable": False,
+                "models": [],
+                "model_count": 0,
+            }
+
+        return list(await asyncio.gather(*(_probe(c) for c in candidates)))
 
     # --- Projects ---
 

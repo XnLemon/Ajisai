@@ -408,3 +408,71 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         )
         assert draft_file_resp.status_code == 200
         assert draft_file_resp.headers["content-type"].startswith("application/pdf")
+
+
+async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> None:
+    import respx
+
+    settings = Settings(
+        data_dir=tmp_path / "ajisai_cfg",
+        openai_api_key="sk-initial-1234",
+        openai_base_url="https://api.example.com/v1",
+        llm_model="gpt-4o-mini",
+    )
+    svc = AjisaiService(settings=settings)
+    await svc.init()
+    app = create_app(service=svc)
+
+    with respx.mock(assert_all_mocked=False) as router:
+        router.get("https://api.example.com/v1/models").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"id": "gpt-4o"}, {"id": "claude-3-7-sonnet"}]},
+            )
+        )
+        router.get("http://127.0.0.1:3425/v1/models").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"id": "magpie/claude-sonnet-4"}, {"id": "magpie/gpt-5"}]},
+            )
+        )
+        router.get("http://127.0.0.1:11434/v1/models").mock(
+            side_effect=httpx.ConnectError("Connection refused")
+        )
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # 1. Fetch remote models
+            fetch_resp = await client.post(
+                "/v1/settings/models/fetch",
+                json={"base_url": "https://api.example.com/v1"},
+            )
+            assert fetch_resp.status_code == 200
+            assert fetch_resp.json()["ok"] is True
+            assert fetch_resp.json()["models"] == ["claude-3-7-sonnet", "gpt-4o"]
+
+            # 2. Hot-update active model config and verify masked API key + persistence
+            put_resp = await client.put(
+                "/v1/settings/models",
+                json={
+                    "llm_provider": "openai",
+                    "base_url": "https://api.example.com/v1",
+                    "api_key": "sk-newsecret-9876",
+                    "llm_model": "claude-3-7-sonnet",
+                },
+            )
+            assert put_resp.status_code == 200
+            body = put_resp.json()
+            assert body["llm_model"] == "claude-3-7-sonnet"
+            assert body["has_api_key"] is True
+            assert "newsecret" not in body["api_key_preview"]
+            assert svc.llm.model_name == "claude-3-7-sonnet"
+            assert (tmp_path / "ajisai_cfg" / "runtime_models.json").is_file()
+
+            # 3. Local gateway discovery detects Magpie and reports Ollama unreachable cleanly
+            gw_resp = await client.get("/v1/settings/gateways/discover")
+            assert gw_resp.status_code == 200
+            by_id = {g["id"]: g for g in gw_resp.json()["gateways"]}
+            assert by_id["magpie"]["reachable"] is True
+            assert by_id["magpie"]["model_count"] == 2
+            assert by_id["ollama"]["reachable"] is False

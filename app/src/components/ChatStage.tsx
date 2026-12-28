@@ -5,11 +5,13 @@ import {
   BookOpen,
   Check,
   Copy,
+  Cpu,
   FileText,
   Loader2,
   Moon,
   PanelLeft,
   Paperclip,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -17,6 +19,7 @@ import type { ResolvedTheme } from "../lib/theme.ts";
 import type {
   ChatTurn,
   DraftDocument,
+  LocalGatewayInfo,
   ResolvedCitation,
   RewriteEdit,
   TraceEvent,
@@ -51,6 +54,11 @@ interface ChatStageProps {
   onToggleSidebar: () => void;
   resolvedTheme: ResolvedTheme;
   onToggleTheme: () => void;
+  activeModelLabel: string;
+  magpieBanner: LocalGatewayInfo | null;
+  onOpenModelSettings: () => void;
+  onQuickConnectMagpie: (gw: LocalGatewayInfo) => void;
+  onDismissMagpieBanner: () => void;
 }
 
 const ACTION_OPTIONS: Array<{ id: WorkflowAction; label: string }> = [
@@ -115,6 +123,11 @@ export function ChatStage({
   onToggleSidebar,
   resolvedTheme,
   onToggleTheme,
+  activeModelLabel,
+  magpieBanner,
+  onOpenModelSettings,
+  onQuickConnectMagpie,
+  onDismissMagpieBanner,
 }: ChatStageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [webDragOver, setWebDragOver] = useState(false);
@@ -541,6 +554,33 @@ export function ChatStage({
 
       {/* Floating Raised Composer */}
       <div className="border-t border-hairline/70 bg-paper px-3 pt-2.5 pb-4 sm:px-6 sm:pt-3 sm:pb-5">
+        {magpieBanner && (
+          <div className="mx-auto mb-2 flex w-full max-w-[740px] items-center justify-between gap-2 rounded-xl border border-moss/30 bg-moss-tint px-3 py-1.5 text-[12px]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-ink">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-moss" />
+              <span className="truncate">
+                检测到本地 Magpie 网关（{magpieBanner.model_count} 个模型）
+              </span>
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onQuickConnectMagpie(magpieBanner)}
+                className="font-medium text-moss underline decoration-moss/40 underline-offset-4 hover:decoration-moss"
+              >
+                一键接入
+              </button>
+              <button
+                type="button"
+                onClick={onDismissMagpieBanner}
+                className="text-ink-3 hover:text-ink"
+                aria-label="忽略提示"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         <form
           onSubmit={handleFormSubmit}
           className="surface-raised mx-auto w-full max-w-[740px] rounded-2xl p-2.5 sm:p-3"
@@ -622,19 +662,30 @@ export function ChatStage({
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={isRunning || !question.trim()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover disabled:opacity-35"
-              title="发送（Cmd/Ctrl + Enter）"
-              aria-label="发送"
-            >
-              {isRunning ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <ArrowUp className="h-4 w-4" />
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                className="font-mono-meta inline-flex max-w-[160px] items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ink-3 transition hover:bg-chrome hover:text-ink"
+                title="切换模型或配置 API / Magpie"
+              >
+                <Cpu className="h-3 w-3 shrink-0" />
+                <span className="truncate">{activeModelLabel}</span>
+              </button>
+              <button
+                type="submit"
+                disabled={isRunning || !question.trim()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover disabled:opacity-35"
+                title="发送（Cmd/Ctrl + Enter）"
+                aria-label="发送"
+              >
+                {isRunning ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ArrowUp className="h-4 w-4" />
+                )}
+              </button>
+            </div>
           </div>
 
           {runError && (

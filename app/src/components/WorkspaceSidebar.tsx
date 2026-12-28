@@ -41,6 +41,7 @@ interface WorkspaceSidebarProps {
   onToggleDemoMode: () => void;
   onSaveApiUrl: (url: string) => void;
   onReconnect: () => void;
+  onOpenModelSettings: () => void;
   isOverlay?: boolean;
   onCollapse?: () => void;
 }
@@ -86,6 +87,7 @@ export function WorkspaceSidebar({
   onToggleDemoMode,
   onSaveApiUrl,
   onReconnect,
+  onOpenModelSettings,
   isOverlay = false,
   onCollapse,
 }: WorkspaceSidebarProps) {
@@ -361,6 +363,19 @@ export function WorkspaceSidebar({
                   );
                 })}
               </div>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettings(false);
+                  onOpenModelSettings();
+                }}
+                className="w-full rounded-md border border-hairline bg-paper px-2.5 py-1.5 text-left text-[11.5px] font-medium text-ink transition hover:border-ink/30"
+              >
+                模型与网关配置（Magpie / API）…
+              </button>
             </div>
 
             <div>

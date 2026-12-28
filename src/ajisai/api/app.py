@@ -46,6 +46,20 @@ class IngestPaperRequest(BaseModel):
     flush_memory: bool = False
 
 
+class FetchModelsRequest(BaseModel):
+    base_url: str = Field(..., min_length=1)
+    api_key: str | None = None
+
+
+class UpdateModelConfigRequest(BaseModel):
+    llm_provider: Literal["openai", "local"] | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    llm_model: str | None = None
+    embedding_provider: Literal["openai", "local"] | None = None
+    embedding_model: str | None = None
+
+
 def create_app(
     *,
     service: AjisaiService | None = None,
@@ -78,6 +92,30 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, Any]:
         return await svc.health()
+
+    @app.get("/v1/settings/models")
+    async def get_model_settings() -> dict[str, Any]:
+        return svc.get_model_config()
+
+    @app.put("/v1/settings/models")
+    async def update_model_settings(req: UpdateModelConfigRequest) -> dict[str, Any]:
+        return svc.update_model_config(
+            llm_provider=req.llm_provider,
+            base_url=req.base_url,
+            api_key=req.api_key,
+            llm_model=req.llm_model,
+            embedding_provider=req.embedding_provider,
+            embedding_model=req.embedding_model,
+        )
+
+    @app.post("/v1/settings/models/fetch")
+    async def fetch_models(req: FetchModelsRequest) -> dict[str, Any]:
+        return await svc.fetch_remote_models(base_url=req.base_url, api_key=req.api_key)
+
+    @app.get("/v1/settings/gateways/discover")
+    async def discover_gateways() -> dict[str, Any]:
+        gateways = await svc.discover_local_gateways()
+        return {"gateways": gateways}
 
     @app.post("/v1/projects")
     async def create_project(req: CreateProjectRequest) -> dict[str, Any]:

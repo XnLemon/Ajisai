@@ -223,3 +223,39 @@ export interface ChatTurn {
   status: "running" | "completed" | "failed";
   error?: string | null;
 }
+
+export interface ModelConfig {
+  llm_provider: "openai" | "local";
+  base_url: string;
+  llm_model: string;
+  embedding_provider: "openai" | "local";
+  embedding_model: string;
+  has_api_key: boolean;
+  api_key_preview: string;
+}
+
+export interface UpdateModelConfigRequest {
+  llm_provider?: "openai" | "local";
+  base_url?: string;
+  api_key?: string | null;
+  llm_model?: string;
+  embedding_provider?: "openai" | "local";
+  embedding_model?: string;
+}
+
+export interface FetchModelsResponse {
+  ok: boolean;
+  base_url: string;
+  models: string[];
+  error?: string | null;
+}
+
+export interface LocalGatewayInfo {
+  id: "magpie" | "ollama";
+  name: string;
+  base_url: string;
+  homepage: string;
+  reachable: boolean;
+  models: string[];
+  model_count: number;
+}
