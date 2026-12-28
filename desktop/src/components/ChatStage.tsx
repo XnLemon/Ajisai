@@ -376,8 +376,8 @@ export function ChatStage({
                         </button>
                       </div>
 
-                      {/* Summary prose (only once run has finished) */}
-                      {!turnRunning && turn.run && (
+                      {/* Summary prose (only once run has completed) */}
+                      {!turnRunning && turn.run && turn.status === "completed" && (
                         <div className="max-w-[68ch] text-[14.5px] text-ink">
                           <RichText
                             text={
