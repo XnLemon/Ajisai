@@ -106,8 +106,55 @@ def _split_text_blocks(text: str, max_chars: int = 1600, overlap_chars: int = 16
     return chunks
 
 
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_STANDARD_SECTION_HEADINGS = frozenset(
+    {
+        "abstract",
+        "introduction",
+        "overview",
+        "background",
+        "related work",
+        "preliminaries",
+        "method",
+        "methodology",
+        "approach",
+        "experiments",
+        "results",
+        "discussion",
+        "conclusion",
+        "conclusions",
+        "acknowledgments",
+        "acknowledgements",
+        "references",
+        "bibliography",
+        "appendix",
+        "preface",
+        "contents",
+        "summary",
+        "摘要",
+        "引言",
+        "绪论",
+        "背景",
+        "相关工作",
+        "方法",
+        "实验",
+        "结论",
+        "致谢",
+        "参考文献",
+        "附录",
+    }
+)
+
+
+def _strip_markup(text: str) -> str:
+    clean = _HTML_COMMENT_RE.sub(" ", text)
+    clean = _HTML_TAG_RE.sub("", clean)
+    return re.sub(r"[*_`]+", "", clean).strip()
+
+
 def _update_heading_stack(stack: list[tuple[int, str]], level: int, heading: str) -> str:
-    clean = re.sub(r"[*_`]+", "", heading).strip()
+    clean = _strip_markup(heading)
     while stack and stack[-1][0] >= level:
         stack.pop()
     stack.append((level, clean))
@@ -301,8 +348,26 @@ def _extract_page_markdowns(doc: pymupdf.Document) -> list[tuple[int, str, list[
 
 
 def _normalize_heading_key(text: str) -> str:
-    clean = re.sub(r"[*_`#]+", "", text).lower()
+    clean = _strip_markup(text).replace("#", "").lower()
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", clean).strip()
+
+
+def _is_standard_section_heading(heading: str) -> bool:
+    stripped = _strip_markup(heading)
+    if _NUM_HEADING_RE.match(stripped):
+        return True
+    key = _normalize_heading_key(stripped)
+    if not key:
+        return False
+    if key in _STANDARD_SECTION_HEADINGS:
+        return True
+    for name in _STANDARD_SECTION_HEADINGS:
+        if any("\u4e00" <= ch <= "\u9fff" for ch in name):
+            if key.startswith(name):
+                return True
+        elif key.startswith(f"{name} "):
+            return True
+    return False
 
 
 def _is_duplicate_doc_title(heading: str, doc_title: str) -> bool:
@@ -322,82 +387,153 @@ def _is_duplicate_doc_title(heading: str, doc_title: str) -> bool:
     return (len(ht & tt) / len(union)) >= 0.8
 
 
-def _tokenize_for_bbox(text: str) -> set[str]:
-    clean = re.sub(r"-\s*\n\s*", "", text)
+def _clean_compact(text: str) -> str:
+    clean = _HTML_COMMENT_RE.sub(" ", text)
+    clean = _HTML_TAG_RE.sub("", clean)
+    clean = re.sub(r"-\s*\n\s*", "", clean)
     clean = re.sub(r"[#*_`>]+", " ", clean).lower()
-    words = {w for w in re.findall(r"[a-z0-9]{2,}", clean)}
-    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", clean)
-    for run in cjk_runs:
-        if len(run) == 1:
-            words.add(run)
-        else:
-            for idx in range(len(run) - 1):
-                words.add(run[idx : idx + 2])
-    return words
-
-
-def _compact_alnum(text: str) -> str:
-    clean = re.sub(r"-\s*\n\s*", "", text).lower()
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", clean)
+
+
+def _char_ngrams(compact: str, n: int = 6) -> set[str]:
+    if len(compact) < n:
+        return {compact} if compact else set()
+    return {compact[i : i + n] for i in range(len(compact) - n + 1)}
+
+
+def _horiz_overlap(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> bool:
+    overlap = min(a[2], b[2]) - max(a[0], b[0])
+    min_w = min(a[2] - a[0], b[2] - b[0])
+    return min_w > 0 and overlap > 0.35 * min_w
+
+
+def _vert_gap(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    return max(0.0, max(a[1], b[1]) - min(a[3], b[3]))
 
 
 def _locate_chunk_bbox(
     chunk_text: str,
     page_size: tuple[float, float],
-    blocks: list[tuple[float, float, float, float, str]],
+    lines: list[tuple[float, float, float, float, str]],
 ) -> list[float] | None:
     page_w, page_h = page_size
-    if page_w <= 0 or page_h <= 0 or not blocks:
+    if page_w <= 0 or page_h <= 0 or not lines:
         return None
-    chunk_tokens = _tokenize_for_bbox(chunk_text)
-    chunk_compact = _compact_alnum(chunk_text)
-    if not chunk_tokens and not chunk_compact:
+    chunk_compact = _clean_compact(chunk_text)
+    if not chunk_compact:
         return None
 
-    matched: list[tuple[float, float, float, float]] = []
-    lead_probe = chunk_compact[:42] if len(chunk_compact) >= 18 else ""
-    mid_start = len(chunk_compact) // 2
-    mid_probe = (
-        chunk_compact[mid_start : mid_start + 36]
-        if len(chunk_compact) >= 80
-        else ""
-    )
+    # Very short chunks: match the single closest line
+    if len(chunk_compact) < 14:
+        best_line: tuple[float, float, float, float] | None = None
+        best_ratio = 0.0
+        for x0, y0, x1, y1, raw_text in lines:
+            if x1 <= x0 or y1 <= y0:
+                continue
+            lc = _clean_compact(re.sub(r"-\s*$", "", raw_text))
+            if not lc:
+                continue
+            if chunk_compact in lc or lc in chunk_compact:
+                ratio = min(len(chunk_compact), len(lc)) / max(len(chunk_compact), len(lc))
+                if ratio > best_ratio:
+                    best_ratio = ratio
+                    best_line = (x0, y0, x1, y1)
+        if best_line is None:
+            return None
+        mx0, my0 = max(0.0, best_line[0]), max(0.0, best_line[1])
+        mx1, my1 = min(page_w, best_line[2]), min(page_h, best_line[3])
+        if mx1 <= mx0 or my1 <= my0:
+            return None
+        if ((mx1 - mx0) * (my1 - my0)) / (page_w * page_h) > 0.85:
+            return None
+        return [round(mx0, 2), round(my0, 2), round(mx1, 2), round(my1, 2)]
 
-    for x0, y0, x1, y1, b_text in blocks:
+    chunk_grams = _char_ngrams(chunk_compact, 6)
+    strong: list[tuple[float, float, float, float, int, int]] = []
+    short_candidates: list[tuple[float, float, float, float]] = []
+
+    for x0, y0, x1, y1, raw_text in lines:
         if x1 <= x0 or y1 <= y0:
             continue
-        b_tokens = _tokenize_for_bbox(b_text)
-        b_compact = _compact_alnum(b_text)
-        if not b_compact:
+        lc = _clean_compact(re.sub(r"-\s*$", "", raw_text))
+        if not lc:
             continue
-        hit = False
-        if b_tokens and chunk_tokens:
-            overlap_count = len(b_tokens & chunk_tokens)
-            ratio = overlap_count / len(b_tokens)
-            if (overlap_count >= 3 and ratio >= 0.45) or (
-                len(b_tokens) <= 4 and overlap_count == len(b_tokens) and len(b_compact) >= 6
-            ):
-                hit = True
-        if not hit and (
-            (lead_probe and (lead_probe in b_compact or b_compact[:28] in chunk_compact and len(b_compact) >= 18))
-            or (mid_probe and mid_probe in b_compact)
-        ):
-            hit = True
-        if hit:
-            matched.append((x0, y0, x1, y1))
+        if len(lc) >= 14 and lc in chunk_compact:
+            strong.append((x0, y0, x1, y1, chunk_compact.find(lc), len(lc)))
+            continue
+        if len(lc) >= 18:
+            mid = len(lc) // 2
+            probes = (lc[:16], lc[max(0, mid - 8) : max(0, mid - 8) + 16], lc[-16:])
+            matched_pos = -1
+            for probe in probes:
+                if len(probe) == 16:
+                    idx = chunk_compact.find(probe)
+                    if idx != -1:
+                        matched_pos = idx
+                        break
+            if matched_pos != -1:
+                lg = _char_ngrams(lc, 6)
+                if lg and (len(lg & chunk_grams) / len(lg)) >= 0.65:
+                    strong.append((x0, y0, x1, y1, matched_pos, int(len(lc) * 0.85)))
+                    continue
+        if 3 <= len(lc) < 14 and lc in chunk_compact:
+            short_candidates.append((x0, y0, x1, y1))
 
-    if not matched:
+    if not strong:
         return None
 
-    mx0 = max(0.0, min(b[0] for b in matched))
-    my0 = max(0.0, min(b[1] for b in matched))
-    mx1 = min(page_w, max(b[2] for b in matched))
-    my1 = min(page_h, max(b[3] for b in matched))
+    avg_line_h = sum(item[3] - item[1] for item in strong) / len(strong)
+    max_gap = max(36.0, 3.0 * avg_line_h)
+
+    # Cluster strong line matches by horizontal overlap + vertical proximity
+    visited = [False] * len(strong)
+    clusters: list[list[tuple[float, float, float, float, int, int]]] = []
+    for i in range(len(strong)):
+        if visited[i]:
+            continue
+        visited[i] = True
+        queue = [i]
+        comp: list[tuple[float, float, float, float, int, int]] = []
+        while queue:
+            cur = queue.pop()
+            comp.append(strong[cur])
+            cur_box = strong[cur][:4]
+            for j in range(len(strong)):
+                if visited[j]:
+                    continue
+                other_box = strong[j][:4]
+                if _horiz_overlap(cur_box, other_box) and _vert_gap(cur_box, other_box) <= max_gap:
+                    visited[j] = True
+                    queue.append(j)
+        clusters.append(comp)
+
+    best_cluster = max(
+        clusters,
+        key=lambda comp: (sum(item[5] for item in comp), -min(item[4] for item in comp)),
+    )
+    selected_boxes: list[tuple[float, float, float, float]] = [item[:4] for item in best_cluster]
+
+    short_gap = max(22.0, 2.2 * avg_line_h)
+    for sc_box in short_candidates:
+        if any(
+            _horiz_overlap(sc_box, sel) and _vert_gap(sc_box, sel) <= short_gap
+            for sel in selected_boxes
+        ):
+            selected_boxes.append(sc_box)
+
+    mx0 = max(0.0, min(b[0] for b in selected_boxes))
+    my0 = max(0.0, min(b[1] for b in selected_boxes))
+    mx1 = min(page_w, max(b[2] for b in selected_boxes))
+    my1 = min(page_h, max(b[3] for b in selected_boxes))
     if mx1 <= mx0 or my1 <= my0:
         return None
 
     area_ratio = ((mx1 - mx0) * (my1 - my0)) / (page_w * page_h)
-    if area_ratio > 0.90:
+    if area_ratio > 0.85:
         return None
     return [round(mx0, 2), round(my0, 2), round(mx1, 2), round(my1, 2)]
 
@@ -421,13 +557,32 @@ def parse_pdf(
             tuple[tuple[float, float], list[tuple[float, float, float, float, str]]],
         ] = {}
         for idx, page in enumerate(doc):
-            raw_blocks = page.get_text("blocks")
-            text_blocks = [
-                (float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4]))
-                for b in raw_blocks
-                if len(b) >= 7 and int(b[6]) == 0 and str(b[4]).strip()
-            ]
-            page_blocks[idx + 1] = ((float(page.rect.width), float(page.rect.height)), text_blocks)
+            page_dict = page.get_text("dict")
+            line_records: list[tuple[float, float, float, float, str]] = []
+            for block in page_dict.get("blocks", []):
+                if int(block.get("type", -1)) != 0:
+                    continue
+                for line in block.get("lines", []):
+                    bbox = line.get("bbox")
+                    if not bbox or len(bbox) < 4:
+                        continue
+                    line_text = "".join(
+                        str(span.get("text", "")) for span in line.get("spans", [])
+                    ).strip()
+                    if line_text:
+                        line_records.append(
+                            (
+                                float(bbox[0]),
+                                float(bbox[1]),
+                                float(bbox[2]),
+                                float(bbox[3]),
+                                line_text,
+                            )
+                        )
+            page_blocks[idx + 1] = (
+                (float(page.rect.width), float(page.rect.height)),
+                line_records,
+            )
     finally:
         doc.close()
 
@@ -507,18 +662,27 @@ def parse_pdf(
             )
             if md_match:
                 level = len(md_match.group(1))
-                heading_text = re.sub(r"[*_`]+", "", md_match.group(2)).strip()
-                is_page1_dup_title = (
+                heading_text = _strip_markup(md_match.group(2))
+                only_front_matter = all(
+                    buf["title"] == "Front Matter" for buf in section_buffers
+                )
+                is_page1_doc_title = (
                     page_num == 1
                     and level == 1
                     and not stack
-                    and not section_buffers
-                    and _is_duplicate_doc_title(heading_text, inferred_title)
+                    and only_front_matter
+                    and (
+                        _is_duplicate_doc_title(heading_text, inferred_title)
+                        or not _is_standard_section_heading(heading_text)
+                    )
                 )
-                if is_page1_dup_title:
+                if is_page1_doc_title:
                     _flush_segment(segment_lines, active_section, active_level, page_num, page_bbox)
                     segment_lines = []
-                    if not title and heading_text:
+                    if not title and heading_text and (
+                        not meta_title.strip()
+                        or _is_duplicate_doc_title(heading_text, inferred_title)
+                    ):
                         inferred_title = heading_text
                     active_section = "Front Matter"
                     active_level = 1
