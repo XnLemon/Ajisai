@@ -8,6 +8,7 @@ Ajisai（紫阳花）是一个面向科研文献分析与论文辅助写作的�
 
 ```text
 Ajisai/
+├── AGENTS.md                   # 仓库模块收口与测试规范 (Behavior + Regression)
 ├── pyproject.toml              # Python 工程配置 (uv + hatchling, src layout)
 ├── README.md
 ├── .env.example
@@ -29,7 +30,12 @@ Ajisai/
 │       ├── api/                # FastAPI REST + SSE 服务 (供未来 Tauri Desktop/Android 连接)
 │       ├── service.py          # 应用编排门面 (供 FastAPI / CLI / eval 复用)
 │       └── cli.py              # CLI 入口 (服务启动、项目/论文管理、运行研究任务)
-├── tests/                      # 离线可运行的单测与集成测试
+├── tests/                      # 按模块与验收层分类的离线 Behavior & Regression 测试
+│   ├── acceptance/             # 端到端 API / 工作流验收测试
+│   ├── ingestion/              # 文档解析与锚点溯源测试
+│   ├── memory/                 # PowerContext 集成、降级与排序回归测试
+│   ├── tools/                  # 联邦检索去重 / RRF 回归与受控工具测试
+│   └── text/                   # 双语词典契约与 CLI 渲染行为测试
 ├── eval/                       # 论文三组对照实验与指标评估脚本预留目录
 └── app/                        # (后续阶段) Tauri v2 Desktop + Android 客户端
 ```

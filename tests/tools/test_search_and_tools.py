@@ -19,7 +19,7 @@ from ajisai.tools.academic_clients import (
     merge_and_deduplicate_papers,
 )
 from ajisai.tools.registry import ToolContext, ToolRegistry
-from tests.test_powercontext_and_local_index import FakePowerContextClient
+from tests.fakes import FakePowerContextClient
 
 SAMPLE_ARXIV_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -140,7 +140,8 @@ async def test_federated_search_deduplicates_and_controlled_tools_ingest_pdf(tmp
         assert ingest_res.data["anchor_count"] >= 1
         assert ingest_res.data["synced_to_powercontext"] == ingest_res.data["anchor_count"]
         assert ingest_res.data["paper_card_remembered"] is True
-        assert fake_pc.flushed_scopes == []  # Avoids slow synchronous full-PDF flush by default
+        # Regression: full-PDF ingest must not block on synchronous flush_memory
+        assert fake_pc.flushed_scopes == []
         assert any("arxiv:2405.12345" in r.text for r in fake_pc.remembered)
 
         # Tool 4: Recall memory

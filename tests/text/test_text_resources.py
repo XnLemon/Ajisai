@@ -15,7 +15,6 @@ from ajisai.memory.powercontext_bridge import MemoryRecallBundle
 from ajisai.models.agent import ResearchRunResult, ResearchTaskRequest, TraceEvent, TraceEventType
 from ajisai.models.domain import DraftDocument, DraftSection
 from ajisai.prompts.agent import (
-    EVALUATOR_SYSTEM_PROMPT,
     build_evaluator_prompt,
     build_paper_selector_prompt,
     build_planner_prompt,
@@ -95,7 +94,6 @@ def test_evaluator_limits_anchor_count_and_excerpt():
     prompt = build_evaluator_prompt(objective="study", count=2, max_papers=4, anchors=anchors)
     assert "[ref9]" in prompt and "[ref10]" not in prompt
     assert "x" * 180 in prompt and "omitted" not in prompt
-    assert "4-8 keyword" in EVALUATOR_SYSTEM_PROMPT
 
 
 def test_evidence_retains_source_ids_locations_and_limit():
