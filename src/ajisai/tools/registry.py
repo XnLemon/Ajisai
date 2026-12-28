@@ -6,9 +6,10 @@ import asyncio
 import re
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
@@ -53,6 +54,41 @@ class ToolContext:
     draft_id: str | None = None
     http_client: httpx.AsyncClient | None = None
     local_recall_only: bool = False
+    # Harness authorization, visibility, and runtime staging boundaries
+    allowed_paper_ids: set[str] | None = None
+    allow_discovery: bool = True
+    scope_version: int = 1
+    verify_rounds_remaining: int = 0
+    find_evidence_mode: Literal["disabled", "rank", "verify"] = "rank"
+    visible_source_ids: set[str] = field(default_factory=set)
+    runtime_artifacts: dict[str, Any] = field(default_factory=dict)
+    staged_deliverables: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_authorized_doc_ids(
+    ctx: ToolContext,
+    requested_ids: list[str] | None,
+    *,
+    require_non_empty: bool = False,
+) -> list[str] | None:
+    """Validate requested paper IDs against `ctx.allowed_paper_ids` without broadening empty scopes."""
+    cleaned = list(dict.fromkeys(str(pid).strip() for pid in (requested_ids or []) if str(pid).strip()))
+    if requested_ids is not None and not cleaned:
+        raise ValueError("`paper_ids` must be non-empty when explicitly provided.")
+    if ctx.allowed_paper_ids is not None:
+        if not ctx.allowed_paper_ids:
+            raise ValueError("Authorized paper scope is empty; no papers may be queried.")
+        if cleaned:
+            unauthorized = [pid for pid in cleaned if pid not in ctx.allowed_paper_ids]
+            if unauthorized:
+                raise ValueError(
+                    f"Unauthorized paper_ids outside current scope: {', '.join(unauthorized)}"
+                )
+            return cleaned
+        return sorted(ctx.allowed_paper_ids)
+    if require_non_empty and not cleaned:
+        raise ValueError("`paper_ids` must contain at least one paper_id.")
+    return cleaned or None
 
 
 class ControlledTool(ABC):
@@ -61,6 +97,8 @@ class ControlledTool(ABC):
     name: str
     description: str
     parameters: dict[str, Any]
+    read_only: bool = True
+    requires_discovery: bool = False
 
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -79,6 +117,8 @@ class SearchPapersTool(ControlledTool):
 
     name = "search_papers"
     description = TOOL_DESCRIPTIONS[name]
+    read_only = True
+    requires_discovery = True
     parameters = {
         "type": "object",
         "properties": {
@@ -93,6 +133,8 @@ class SearchPapersTool(ControlledTool):
     }
 
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        if not ctx.allow_discovery:
+            raise ValueError("External paper discovery is disabled for the current scope.")
         query = str(kwargs["query"]).strip()
         if not query:
             raise ValueError("`query` must be non-empty.")
@@ -139,8 +181,12 @@ class GetPaperDetailsTool(ControlledTool):
 
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         paper_id = str(kwargs["paper_id"]).strip()
+        if not ctx.allow_discovery and ctx.allowed_paper_ids is not None and paper_id not in ctx.allowed_paper_ids:
+            raise ValueError(f"Paper `{paper_id}` is outside the authorized paper scope.")
         paper = await ctx.local_index.get_paper(ctx.project_id, paper_id)
         if paper is None:
+            if not ctx.allow_discovery:
+                raise ValueError(f"Paper not found in authorized project scope: {paper_id}")
             fetched = await ctx.search_aggregator.get_details(paper_id)
             if fetched is None:
                 raise ValueError(f"Paper not found: {paper_id}")
@@ -153,6 +199,7 @@ class DownloadAndIngestPaperTool(ControlledTool):
 
     name = "download_and_ingest_paper"
     description = TOOL_DESCRIPTIONS[name]
+    read_only = False
     parameters = {
         "type": "object",
         "properties": {
@@ -165,9 +212,13 @@ class DownloadAndIngestPaperTool(ControlledTool):
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         paper_id = str(kwargs["paper_id"]).strip()
         flush_memory = bool(kwargs.get("flush_memory", False))
+        if not ctx.allow_discovery and ctx.allowed_paper_ids is not None and paper_id not in ctx.allowed_paper_ids:
+            raise ValueError(f"Paper `{paper_id}` is outside the authorized paper scope.")
 
         paper = await ctx.local_index.get_paper(ctx.project_id, paper_id)
         if paper is None:
+            if not ctx.allow_discovery:
+                raise ValueError(f"Paper not found in authorized project scope: {paper_id}")
             fetched = await ctx.search_aggregator.get_details(paper_id)
             if fetched is None:
                 raise ValueError(f"Paper not found in catalog or upstream: {paper_id}")
@@ -295,7 +346,11 @@ class RecallMemoryTool(ControlledTool):
         query = str(kwargs["query"]).strip()
         limit = int(kwargs.get("limit", 10))
         kind = kwargs.get("kind")
-        doc_ids = kwargs.get("doc_ids")
+        raw_doc_ids = kwargs.get("doc_ids")
+        if kind == "draft":
+            doc_ids = list(raw_doc_ids) if raw_doc_ids is not None else None
+        else:
+            doc_ids = resolve_authorized_doc_ids(ctx, raw_doc_ids)
 
         if ctx.local_recall_only:
             anchors = await ctx.local_index.search_anchors_fts(
@@ -308,6 +363,13 @@ class RecallMemoryTool(ControlledTool):
             bundle = await ctx.memory_bridge.recall(
                 ctx.project_id, ctx.scope_id, query, limit=limit, kind=kind, doc_ids=doc_ids
             )
+        if ctx.allowed_paper_ids is not None:
+            filtered = [
+                a for a in bundle.anchors if a.kind != "paper" or a.doc_id in ctx.allowed_paper_ids
+            ]
+            bundle = bundle.model_copy(update={"anchors": filtered})
+        for anchor in bundle.anchors:
+            ctx.visible_source_ids.add(anchor.source_id)
         return {
             "query": query,
             "backend": bundle.backend,
@@ -369,6 +431,8 @@ class InspectUserDraftTool(ControlledTool):
         anchors = await ctx.local_index.list_anchors(
             ctx.project_id, kind="draft", doc_id=draft.draft_id, limit=60
         )
+        for anchor in anchors[:15]:
+            ctx.visible_source_ids.add(anchor.source_id)
         return {
             "found": True,
             "draft_id": draft.draft_id,
@@ -466,6 +530,8 @@ class TracePaperReferencesTool(ControlledTool):
 
     name = "trace_paper_references"
     description = TOOL_DESCRIPTIONS[name]
+    read_only = True
+    requires_discovery = True
     parameters = {
         "type": "object",
         "properties": {
@@ -480,6 +546,8 @@ class TracePaperReferencesTool(ControlledTool):
     }
 
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        if not ctx.allow_discovery:
+            raise ValueError("External reference tracing is disabled for the current scope.")
         raw_ids = [str(pid).strip() for pid in (kwargs.get("paper_ids") or []) if str(pid).strip()]
         seed_ids = list(dict.fromkeys(raw_ids))[:3]
         if not seed_ids:
@@ -548,11 +616,55 @@ class ToolRegistry:
             ComparePapersTool(),
         ]
 
+    @staticmethod
+    def harness_tools() -> list[ControlledTool]:
+        """Tool suite exposed to the RFC 0001 native function-calling Agent Harness."""
+        from ajisai.tools.delivery_tools import (
+            SubmitAugmentTool,
+            SubmitCompareTool,
+            SubmitRewriteTool,
+        )
+        from ajisai.tools.research_tools import (
+            ExtractEvidenceFactsTool,
+            FindEvidenceTool,
+            ReadPassageTool,
+            SearchPassagesTool,
+            UpdatePlanTool,
+        )
+
+        return [
+            SearchPapersTool(),
+            GetPaperDetailsTool(),
+            TracePaperReferencesTool(),
+            DownloadAndIngestPaperTool(),
+            RecallMemoryTool(),
+            InspectUserDraftTool(),
+            SearchPassagesTool(),
+            ReadPassageTool(),
+            FindEvidenceTool(),
+            ExtractEvidenceFactsTool(),
+            UpdatePlanTool(),
+            SubmitAugmentTool(),
+            SubmitCompareTool(),
+            SubmitRewriteTool(),
+        ]
+
     def register(self, tool: ControlledTool) -> None:
         self._tools[tool.name] = tool
 
+    def get(self, name: str) -> ControlledTool | None:
+        return self._tools.get(name)
+
     def list_definitions(self) -> list[ToolDefinition]:
         return [t.definition() for t in self._tools.values()]
+
+    def definitions_for(self, names: Iterable[str]) -> list[ToolDefinition]:
+        defs: list[ToolDefinition] = []
+        for name in names:
+            tool = self._tools.get(name)
+            if tool is not None:
+                defs.append(tool.definition())
+        return defs
 
     def names(self) -> list[str]:
         return list(self._tools.keys())
