@@ -473,7 +473,7 @@ async def run_qasper_arm(
             config=EvidencePipelineConfig(
                 top_k=top_k,
                 pool_k=max(top_k * 2, 10),
-                conditional_expand=True,
+                expand_queries=True,
                 rerank=True,
                 evidence_replan=True,
                 extract_evidence=True,
