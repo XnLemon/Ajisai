@@ -27,6 +27,8 @@ STAGE_LABELS: dict[str, str] = {
     "multi_query_rrf": "+Multi-Query RRF",
     "plus_rerank": "+Rerank",
     "plus_replan": "+Replan",
+    "plus_extraction": "+Extraction",
+    "conditional_replan": "Cond. Replan",
     "plus_memory": "+Memory",
 }
 
@@ -35,7 +37,9 @@ STAGE_COLORS: dict[str, str] = {
     "multi_query_rrf": "base_2",
     "plus_rerank": "#4F5D8C",
     "plus_replan": "accent",
-    "plus_memory": "sage",
+    "plus_extraction": "sage",
+    "conditional_replan": "ochre",
+    "plus_memory": "#0F766E",
 }
 
 
@@ -201,7 +205,7 @@ def render_suite_charts(
         x_labels = [STAGE_LABELS.get(a, a) for a in arms]
         curve = LineCurveChart(
             title="Ajisai 五阶控制变量消融曲线（QASPER）",
-            subtitle="同模型 · 同章节锚点 · 同生成核：逐步验证查询融合、重排、重规划与记忆收益",
+            subtitle="同模型 · 同章节锚点 · 同生成核 · 严格累加式对照",
             x_labels=x_labels,
             series=[
                 (
@@ -235,8 +239,8 @@ def render_suite_charts(
         written.extend([p for p in (svg_p, png_p) if p is not None])
 
         bars = GroupedBarChart(
-            title="Ajisai 五阶消融核心指标对比",
-            subtitle="Single Query → +RRF → +Rerank → +Replan → +Memory",
+            title="Ajisai 严格累加消融核心指标对比",
+            subtitle=" → ".join(STAGE_LABELS.get(a, a) for a in arms),
             categories=["Recall@1", "Recall@5", "Answer F1"],
             series=[
                 (

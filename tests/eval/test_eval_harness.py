@@ -8,8 +8,11 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from ajisai.agent.evidence import AnchorRerank as _AnchorRerank
+from ajisai.agent.evidence import EvidenceCheck as _EvidenceCheck
+from ajisai.agent.evidence import EvidenceExtractionResult
 from ajisai.config import Settings
-from ajisai.models.agent import EvaluationResult, ResearchPlan, SubTask
+from ajisai.models.agent import EvaluationResult, EvidenceItem, ResearchPlan, SubTask
 from ajisai.models.domain import PaperRecord
 from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
 from ajisai.tools.academic_clients import AcademicSearchAggregator
@@ -22,8 +25,6 @@ from eval.datasets.qasper import load_qasper_cases
 from eval.datasets.scholarqa import load_scholarqa_cases
 from eval.plotting import render_suite_charts
 from eval.runners import (
-    _AnchorRerank,
-    _EvidenceCheck,
     _GroundedAnswer,
     _QueryProposal,
     _ReplanQueries,
@@ -87,6 +88,21 @@ class OfflineEvalLLM:
 
         if schema is _AnchorRerank:
             return schema.model_validate({"ranked_source_ids": sids})
+
+        if schema is EvidenceExtractionResult:
+            return schema.model_validate(
+                {
+                    "items": [
+                        EvidenceItem(
+                            source_id=first_sid,
+                            quote="improves Recall@5 from 0.64 to 0.86",
+                            extracted_fact="Section-aware memory indexing improves Recall@5 to 0.86 and cuts tokens by 41%.",
+                        ).model_dump()
+                    ]
+                    if first_sid
+                    else []
+                }
+            )
 
         if schema is _ReplanQueries:
             # Trigger replan when ReAct is not yet in round-1 candidates
@@ -363,16 +379,41 @@ async def test_qasper_replan_triggers_only_when_round1_misses_evidence(tmp_path:
             ("Extra 3", ["Background topic eta theta iota."]),
             ("Data Sets", ["The corpus uses 41% fewer tokens and reaches 0.86 Recall@5."]),
         ],
-        question="overview qualitative benchmark goals study remarks alpha beta gamma delta epsilon",
+        question="overview qualitative benchmark goals remarks alpha beta gamma delta epsilon",
         gold_answers=["It uses 41% fewer tokens and reaches 0.86 Recall@5."],
         gold_evidences=["The corpus uses 41% fewer tokens and reaches 0.86 Recall@5."],
         gold_sections=["Data Sets"],
     )
+    class _MissRound1LLM(OfflineEvalLLM):
+        async def structured_output(self, messages, schema, *, temperature=None):
+            if schema is _QueryProposal:
+                return schema.model_validate({"queries": ["overview benchmark", "remarks qualitative"]})
+            if schema is _AnchorRerank:
+                joined = "\n".join(m.content for m in messages)
+                lines = [ln for ln in joined.splitlines() if ln.startswith("[ajisai:")]
+                ordered = sorted(lines, key=lambda ln: 0 if "0.86" in ln else 1)
+                ids = [ln[1:].split("]", 1)[0] for ln in ordered]
+                return schema.model_validate({"ranked_source_ids": ids})
+            if schema is _EvidenceCheck:
+                joined = "\n".join(m.content for m in messages)
+                if "0.86" in joined:
+                    return schema.model_validate(
+                        {"sufficient": True, "missing_info": "", "rewritten_queries": []}
+                    )
+                return schema.model_validate(
+                    {
+                        "sufficient": False,
+                        "missing_info": "Missing quantitative results section.",
+                        "rewritten_queries": ["corpus tokens Recall"],
+                    }
+                )
+            return await super().structured_output(messages, schema, temperature=temperature)
+
     report = await run_qasper_benchmark(
         cases=[case],
         dataset_source="test",
         arms=["ajisai_agent"],
-        llm=OfflineEvalLLM(),
+        llm=_MissRound1LLM(),
         base_settings=settings,
         top_k=3,
     )
@@ -453,13 +494,24 @@ async def test_qasper_5stage_ablation_and_charts(tmp_path: Path) -> None:
         "multi_query_rrf",
         "plus_rerank",
         "plus_replan",
-        "plus_memory",
+        "plus_extraction",
     ]
     for stage in report.arms:
         assert report.summaries[stage].completion_rate == 1.0
         assert report.summaries[stage].metrics["traceability"] == 1.0
-    mem_cases = [c for c in report.cases if c.arm == "plus_memory"]
-    assert all(c.details["memory_backend"] == "powercontext" for c in mem_cases)
+    ext_cases = [c for c in report.cases if c.arm == "plus_extraction"]
+    assert all(c.details["extracted_evidence_count"] == 1 for c in ext_cases)
+
+    # Optional PowerContext memory stage remains wired cleanly
+    mem_report = await run_qasper_ablation(
+        cases=cases,
+        dataset_source=source,
+        stages=["plus_memory"],
+        llm=OfflineEvalLLM(),
+        base_settings=settings,
+        powercontext_client=FakePowerContextClient(),
+    )
+    assert all(c.details["memory_backend"] == "powercontext" for c in mem_report.cases)
 
     fig_dir = tmp_path / "ablation_figs"
     paths = render_suite_charts(report, out_dir=fig_dir, theme="light", export_png=True, dpi=144)

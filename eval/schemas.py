@@ -15,6 +15,8 @@ AblationStage = Literal[
     "multi_query_rrf",
     "plus_rerank",
     "plus_replan",
+    "plus_extraction",
+    "conditional_replan",
     "plus_memory",
 ]
 ArmName = EvalArm | AblationStage

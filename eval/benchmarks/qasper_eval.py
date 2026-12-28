@@ -99,6 +99,8 @@ async def run_qasper_benchmark(
                         details["round1_recall@5"] = r1_scores["recall@5"]
                         if outcome.replan_reason:
                             details["replan_reason"] = outcome.replan_reason
+                    if outcome.extracted_evidence_count:
+                        details["extracted_evidence_count"] = outcome.extracted_evidence_count
                     res = CaseResult(
                         case_id=case.case_id,
                         arm=arm,

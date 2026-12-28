@@ -15,6 +15,13 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ajisai.agent.evidence import (
+    EvidencePipelineConfig,
+    retrieve_and_extract_evidence,
+)
+from ajisai.agent.evidence import (
+    QueryProposal as _QueryProposal,
+)
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_text
 from ajisai.memory.local_index import LocalIndexStore
@@ -107,10 +114,6 @@ class CachedAcademicSearchAggregator(AcademicSearchAggregator):
         return refs, warnings
 
 
-class _QueryProposal(BaseModel):
-    queries: list[str] = Field(default_factory=list)
-
-
 class _ReplanQueries(BaseModel):
     sufficient: bool = False
     rewritten_queries: list[str] = Field(default_factory=list)
@@ -121,14 +124,13 @@ class _GroundedAnswer(BaseModel):
     citation_ids: list[str] = Field(default_factory=list)
 
 
-class _EvidenceCheck(BaseModel):
-    sufficient: bool = False
-    missing_info: str = ""
-    rewritten_queries: list[str] = Field(default_factory=list)
-
-
-class _AnchorRerank(BaseModel):
-    ranked_source_ids: list[str] = Field(default_factory=list)
+GROUNDED_QA_SYSTEM_PROMPT = (
+    "Answer the research question directly and concisely strictly from the provided evidence. "
+    "Prefer short factual answers (e.g., exact system, dataset, or metric names). "
+    "If the evidence states an explicit alternative or negation (e.g., manual annotators were hired "
+    "instead of a platform), state that clearly instead of claiming the information is missing. "
+    "Populate `citation_ids` with exact `source_id` strings and cite inline as `[cite:<source_id>]`."
+)
 
 
 @dataclass
@@ -159,6 +161,7 @@ class SynthesisOutcome:
     error: str | None = None
     round1_anchors: list[SourceAnchor] = field(default_factory=list)
     replan_reason: str = ""
+    extracted_evidence_count: int = 0
 
 
 def _flat_chunk_text(text: str, *, chunk_chars: int = 1200) -> list[str]:
@@ -456,93 +459,45 @@ async def run_qasper_arm(
     replan_count = 0
     replan_reason = ""
     round1_top: list[SourceAnchor] = []
+    extracted_count = 0
+    synthesis_context = ""
 
     if arm == "ajisai_agent":
-        pool_k = max(top_k * 2, 10)
-        round1_pool = await store.search_anchors_fts(
-            proj.project_id, question, kind="paper", limit=pool_k
+        pipe_res = await retrieve_and_extract_evidence(
+            query=question,
+            project_id=proj.project_id,
+            local_index=store,
+            llm=llm,
+            context_title=paper_title,
+            kind="paper",
+            config=EvidencePipelineConfig(
+                top_k=top_k,
+                pool_k=max(top_k * 2, 10),
+                expand_queries=True,
+                rerank=True,
+                evidence_replan=True,
+                extract_evidence=True,
+                decision_temperature=0.0,
+            ),
         )
-        round1_top = round1_pool[:top_k]
-
-        preview = "\n\n".join(
-            f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}" for a in round1_top
-        )
-        check = await llm.structured_output(
-            [
-                ChatMessage(
-                    role="system",
-                    content=(
-                        "Check whether the retrieved passages already contain the concrete factual details "
-                        "needed to answer the question. If yes, set `sufficient=true`. "
-                        "If not, set `sufficient=false`, explain briefly in `missing_info`, and propose "
-                        "1-2 concise 3-6 keyword `rewritten_queries` targeting missing sections or terms."
-                    ),
-                ),
-                ChatMessage(
-                    role="user",
-                    content=f"Paper: {paper_title}\nQuestion: {question}\n\nPassages:\n{preview or '(none)'}",
-                ),
-            ],
-            _EvidenceCheck,
-        )
-        rewritten = [q.strip() for q in check.rewritten_queries if q.strip()][:2]
-        if not check.sufficient and rewritten:
-            replan_count = 1
-            replan_reason = check.missing_info.strip()
-            tool_calls += len(rewritten)
-            ok_calls += len(rewritten)
-            candidate_pool = await store.search_anchors_multi_rrf(
-                proj.project_id,
-                [question, *rewritten],
-                kind="paper",
-                limit=pool_k,
-                per_query_limit=pool_k,
-                query_weights=[1.35, *([1.0] * len(rewritten))],
-            )
-        else:
-            candidate_pool = round1_pool
-
-        if len(candidate_pool) > 1:
-            rerank_preview = "\n\n".join(
-                f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}"
-                for a in candidate_pool[:pool_k]
-            )
-            reranked = await llm.structured_output(
-                [
-                    ChatMessage(
-                        role="system",
-                        content=(
-                            "Rank the candidate evidence passages from most directly answering the question "
-                            "to least relevant. Return exact `source_id` strings in `ranked_source_ids`."
-                        ),
-                    ),
-                    ChatMessage(
-                        role="user",
-                        content=(
-                            f"Paper: {paper_title}\nQuestion: {question}\n\n"
-                            f"Candidates:\n{rerank_preview}"
-                        ),
-                    ),
-                ],
-                _AnchorRerank,
-            )
-            by_id = {a.source_id: a for a in candidate_pool}
-            seen_ids: set[str] = set()
-            ordered: list[SourceAnchor] = []
-            for sid in reranked.ranked_source_ids:
-                if sid in by_id and sid not in seen_ids:
-                    ordered.append(by_id[sid])
-                    seen_ids.add(sid)
-            for a in candidate_pool:
-                if a.source_id not in seen_ids:
-                    ordered.append(a)
-            recalled = ordered[:top_k]
-        else:
-            recalled = candidate_pool[:top_k]
+        recalled = pipe_res.anchors
+        round1_top = pipe_res.round1_anchors
+        tool_calls = pipe_res.tool_calls
+        ok_calls = pipe_res.ok_calls
+        replan_count = pipe_res.replan_count
+        replan_reason = pipe_res.replan_reason
+        extracted_count = len(pipe_res.evidence_items)
+        synthesis_context = pipe_res.format_for_synthesis()
     else:
         recalled = await store.search_anchors_fts(
             proj.project_id, question, kind="paper", limit=top_k
         )
+        if arm != "naive_rag":
+            evidence_block = "\n\n".join(
+                f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}"
+                for a in recalled
+            )
+            synthesis_context = f"Anchors:\n{evidence_block}"
 
     if arm == "naive_rag":
         flat_block = "\n\n".join(
@@ -558,7 +513,8 @@ async def run_qasper_arm(
                     role="user",
                     content=f"Question: {question}\n\nExcerpts:\n{flat_block}",
                 ),
-            ]
+            ],
+            temperature=0.0,
         )
         raw_cites = _BRACKET_CITE_RE.findall(resp.content)
         citations = await store.resolve_citations(raw_cites)
@@ -566,25 +522,16 @@ async def run_qasper_arm(
         # Remove only reference markers, preserving bracketed scientific content.
         answer_body = _CHUNK_CITE_RE.sub(" ", answer_text).strip()
     else:
-        evidence_block = "\n\n".join(
-            f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}"
-            for a in recalled
-        )
         structured = await llm.structured_output(
             [
-                ChatMessage(
-                    role="system",
-                    content=(
-                        "Answer the research question strictly from the provided source anchors. "
-                        "Populate `citation_ids` with exact `source_id` strings and cite inline as `[cite:<source_id>]`."
-                    ),
-                ),
+                ChatMessage(role="system", content=GROUNDED_QA_SYSTEM_PROMPT),
                 ChatMessage(
                     role="user",
-                    content=f"Paper: {paper_title}\nQuestion: {question}\n\nAnchors:\n{evidence_block}",
+                    content=f"Paper: {paper_title}\nQuestion: {question}\n\n{synthesis_context}",
                 ),
             ],
             _GroundedAnswer,
+            temperature=0.0,
         )
         answer_body = _CITE_ID_RE.sub(" ", structured.answer).strip()
         all_ids = [*structured.citation_ids, *_CITE_ID_RE.findall(structured.answer)]
@@ -607,6 +554,7 @@ async def run_qasper_arm(
         duration_ms=elapsed,
         round1_anchors=round1_top,
         replan_reason=replan_reason,
+        extracted_evidence_count=extracted_count,
     )
 
 
