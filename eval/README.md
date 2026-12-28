@@ -58,7 +58,7 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 
 ## 5. 最新四组配对评测（RFC 0001 Harness，`deepseek-flash`，2026-12-28）
 
-通过可断点续跑的 [four_way_eval.py](benchmarks/four_way_eval.py) 统一计量 `naive_rag`、`fixed_pipeline`、`ajisai_agent_legacy`（Batch 8 证据链路）与 `ajisai_agent_now`（RFC 0001 原生工具调用 Harness，`find_evidence_mode="rank"`）。原计划扩跑至 QASPER `n=276` 与 PeerQA `n=210`，在 QASPER `#225` 左右触发 DeepSeek API `402 Insufficient Balance` 暂停（`workers=10` 下另出现若干 `429`）。以下数据与图表均严格基于**四组无错误的配对交集**：
+通过可断点续跑的 [four_way_eval.py](benchmarks/four_way_eval.py) 统一计量 `naive_rag`、`fixed_pipeline`、`ajisai_agent_legacy`（Batch 8 证据链路）与 `ajisai_agent_now`（RFC 0001 原生工具调用 Harness，`find_evidence_mode="rank"`）。**QASPER (`qasper:v0.3-dev`) 全量 276 题已全部零错误完成**（四组均 `276/276`，`err=0`，共 1,104 条实测记录）；PeerQA 当前已完成 `n=20/210` 配对样本（已缓存，可随时 `--workers 4` 续跑补齐剩余 190 题）。
 
 ### 复现与续跑命令
 
@@ -72,24 +72,24 @@ uv run python -m eval.benchmarks.four_way_eval --suite peerqa --limit 210 --work
 # 2) 离线导出严格配对交集 JSON
 uv run python -m eval.benchmarks.four_way_eval --suite qasper \
   --paired-from eval/results/four_way/qasper_full_276_deepseek_flash.json \
-  --output eval/results/four_way/qasper_paired_213_deepseek_flash.json
+  --output eval/results/four_way/qasper_paired_full_deepseek_flash.json
 
 # 3) 重新生成 Hydrangea Ink SVG + 300-DPI PNG
 uv run python -m eval.benchmarks.render_four_way_charts \
-  --qasper eval/results/four_way/qasper_paired_213_deepseek_flash.json \
+  --qasper eval/results/four_way/qasper_paired_full_deepseek_flash.json \
   --peerqa eval/results/four_way/peerqa_paired_20_deepseek_flash.json
 ```
 
-### 5.0a QASPER 配对对照（`qasper:v0.3-dev`, n=213）
+### 5.0a QASPER 全量配对对照（`qasper:v0.3-dev`, n=276/276）
 
 ![QASPER 四组配对对照实验](../docs/assets/benchmarks/qasper-4way-ds-flash.svg)
 
 | 系统 | R@1 | 证据召回率* | 引用召回 | 章节命中 | 正文 F1 | Token 召回 | 均词数 | 锚点可定位 | FE 触发 | 平均耗时 | 平均 Token |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Naive RAG | 19.74% | 60.01% | — | 0.0% | 17.75% | 70.47% | 77w | 0.0% | 0.0% | 1.57s | 1,613 |
-| Fixed Pipeline | 19.84% | 54.13% | — | 74.7% | 23.83% | 61.42% | 38w | 98.8% | 0.0% | 1.39s | 1,707 |
-| Ajisai Legacy (B8) | 54.17% | 76.82% | — | 91.1% | **25.95%** | 72.93% | 43w | **100.0%** | 0.0% | 8.58s | 8,500 |
-| **Ajisai Now (Harness)** | — | **98.04%** | **83.94%** | **94.4%** | 11.23% | **85.68%** | 206w | **100.0%** | 13.2% | 7.74s | 38,235 |
+| Naive RAG | 20.04% | 58.76% | — | 0.4% | 17.69% | 67.92% | 76w | 0.0% | 0.0% | 1.62s | 1,611 |
+| Fixed Pipeline | 18.46% | 51.43% | — | 71.7% | 23.23% | 58.74% | 38w | 98.0% | 0.0% | 1.47s | 1,708 |
+| Ajisai Legacy (B8) | 53.03% | 75.15% | — | 87.3% | **25.30%** | 70.12% | 43w | 99.3% | 0.0% | 8.97s | 8,582 |
+| **Ajisai Now (Harness)** | — | **98.25%** | **83.58%** | **92.8%** | 10.95% | **84.92%** | 215w | **99.6%** | 13.4% | 8.11s | 38,826 |
 
 ### 5.0b PeerQA 配对对照（`peerqa:v1.0-UKPLab/PeerQA`, n=20：14 可答 + 6 不可答）
 
