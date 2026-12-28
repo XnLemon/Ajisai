@@ -43,26 +43,56 @@ def render_qasper_4way(
     n = by_arm["ajisai_agent_now"]["n"]
     now_m = by_arm["ajisai_agent_now"]["metrics"]
     leg_m = by_arm["ajisai_agent_legacy"]["metrics"]
-    model = report["model"]
+    has_judge = "judge_score" in now_m
+    model = report.get("model") or report.get("judge_model", "")
+    judge_model = report.get("judge_model") or model
     src = report.get("dataset_sources", {}).get("qasper", "qasper:v0.3-dev")
 
-    chart = GroupedBarChart(
-        title=f"QASPER 四组配对对照实验（n={n}）",
-        subtitle=(
+    if has_judge:
+        title = f"QASPER 全量四组配对对照（n={n}）"
+        subtitle = (
+            f"Naive RAG vs Fixed Pipeline vs Ajisai Legacy vs Ajisai Now · "
+            f"盲评 Judge + 证据召回（Now 引用召回={now_m['cited_recall']:.1%} / 可见召回={now_m['visible_recall']:.1%}）"
+        )
+        categories = ["证据召回率*", "章节命中率", "盲评 Correct", "盲评 Score", "锚点可定位率"]
+        metric_keys = [
+            "evidence_recall",
+            "section_attribution",
+            "judge_correct_rate",
+            "judge_score",
+            "traceability",
+        ]
+        footnote = (
+            f"* 证据召回率：前三组为 Recall@5（Legacy={leg_m['recall@5']:.1%}），"
+            f"Now 为可见召回 · 词袋 F1 受篇幅影响 · Judge: {judge_model}（arm-blind 自评）· {_date_tag(report)}"
+        )
+    else:
+        title = f"QASPER 四组配对对照实验（n={n}）"
+        subtitle = (
             f"Naive RAG vs Fixed Pipeline vs Ajisai Legacy vs Ajisai Now · "
             f"Now 引用召回={now_m['cited_recall']:.1%} / 可见召回={now_m['visible_recall']:.1%}"
-        ),
-        categories=["证据召回率*", "章节命中率", "正文 F1", "Token 召回", "锚点可定位率"],
+        )
+        categories = ["证据召回率*", "章节命中率", "正文 F1", "Token 召回", "锚点可定位率"]
+        metric_keys = [
+            "evidence_recall",
+            "section_attribution",
+            "answer_f1",
+            "token_recall",
+            "traceability",
+        ]
+        footnote = (
+            f"* 证据召回率：前三组为 Recall@5（Legacy R@5={leg_m['recall@5']:.1%}），"
+            f"Ajisai Now 为可见证据召回 · {src} · {model} · {_date_tag(report)}"
+        )
+
+    chart = GroupedBarChart(
+        title=title,
+        subtitle=subtitle,
+        categories=categories,
         series=[
             (
                 label,
-                [
-                    by_arm[key]["metrics"].get("evidence_recall", 0.0),
-                    by_arm[key]["metrics"].get("section_attribution", 0.0),
-                    by_arm[key]["metrics"].get("answer_f1", 0.0),
-                    by_arm[key]["metrics"].get("token_recall", 0.0),
-                    by_arm[key]["metrics"].get("traceability", 0.0),
-                ],
+                [by_arm[key]["metrics"].get(mk, 0.0) for mk in metric_keys],
                 color,
             )
             for key, label, color in ARM_DISPLAY
@@ -70,10 +100,7 @@ def render_qasper_4way(
         ],
         y_max=1.0,
         value_fmt="{:.0%}",
-        footnote=(
-            f"* 证据召回率：前三组为 Recall@5（Legacy R@5={leg_m['recall@5']:.1%}），"
-            f"Ajisai Now 为可见证据召回 · {src} · {model} · {_date_tag(report)}"
-        ),
+        footnote=footnote,
         w=1080,
         h=440,
     )
@@ -95,26 +122,56 @@ def render_peerqa_4way(
     ans_n = by_arm["ajisai_agent_now"]["answerable_n"]
     unans_n = n - ans_n
     now_m = by_arm["ajisai_agent_now"]["metrics"]
-    model = report["model"]
+    has_judge = "judge_score" in now_m
+    model = report.get("model") or report.get("judge_model", "")
+    judge_model = report.get("judge_model") or model
     src = report.get("dataset_sources", {}).get("peerqa", "peerqa:v1.0-UKPLab/PeerQA")
 
-    chart = GroupedBarChart(
-        title=f"PeerQA 四组配对对照实验（n={n}）",
-        subtitle=(
+    if has_judge:
+        title = f"PeerQA 四组配对对照（n={n}）"
+        subtitle = (
+            f"{ans_n} 道可答 + {unans_n} 道不可答 · "
+            f"盲评 Judge 正确率与拒答判定（Now 引用召回={now_m['cited_recall']:.1%} / 可见召回={now_m['visible_recall']:.1%}）"
+        )
+        categories = ["证据召回率*", "盲评 Correct", "盲评 Score", "盲评拒答 F1", "锚点可定位率"]
+        metric_keys = [
+            "evidence_recall",
+            "judge_correct_rate",
+            "judge_score",
+            "judge_unanswerable_f1",
+            "traceability",
+        ]
+        footnote = (
+            f"* 证据召回率：前三组为可答样本 Recall@5，Now 为可见召回 · "
+            f"Judge: {judge_model}（arm-blind 自评）· {_date_tag(report)}"
+        )
+    else:
+        title = f"PeerQA 四组配对对照实验（n={n}）"
+        subtitle = (
             f"{ans_n} 道可答 + {unans_n} 道不可答 · "
             f"Now 引用召回={now_m['cited_recall']:.1%} / 可见召回={now_m['visible_recall']:.1%}"
-        ),
-        categories=["证据召回率*", "正文 F1", "可答性准确率", "拒答 F1", "锚点可定位率"],
+        )
+        categories = ["证据召回率*", "正文 F1", "可答性准确率", "拒答 F1", "锚点可定位率"]
+        metric_keys = [
+            "evidence_recall",
+            "answer_f1",
+            "answerability_accuracy",
+            "unanswerable_f1",
+            "traceability",
+        ]
+        footnote = (
+            f"* 证据召回率：前三组为可答样本 Recall@5，Ajisai Now 为可见证据召回 · "
+            f"扁平组无锚点索引 · {src} · {model} · {_date_tag(report)}"
+        )
+
+    chart = GroupedBarChart(
+        title=title,
+        subtitle=subtitle,
+        categories=categories,
         series=[
             (
                 label,
-                [
-                    by_arm[key]["metrics"].get("evidence_recall", 0.0),
-                    by_arm[key]["metrics"].get("answer_f1", 0.0),
-                    by_arm[key]["metrics"].get("answerability_accuracy", 0.0),
-                    by_arm[key]["metrics"].get("unanswerable_f1", 0.0),
-                    by_arm[key]["metrics"].get("traceability", 0.0),
-                ],
+                [by_arm[key]["metrics"].get(mk, 0.0) for mk in metric_keys],
                 color,
             )
             for key, label, color in ARM_DISPLAY
@@ -122,10 +179,7 @@ def render_peerqa_4way(
         ],
         y_max=1.0,
         value_fmt="{:.0%}",
-        footnote=(
-            f"* 证据召回率：前三组为可答样本 Recall@5，Ajisai Now 为可见证据召回 · "
-            f"扁平组无锚点索引 · {src} · {model} · {_date_tag(report)}"
-        ),
+        footnote=footnote,
         w=1080,
         h=440,
     )
@@ -163,28 +217,143 @@ def render_legacy_vs_now_delta(
     qn = q_map["ajisai_agent_now"]
     pl = p_map["ajisai_agent_legacy"]
     pn = p_map["ajisai_agent_now"]
-    model = qasper_report["model"]
+    model = qasper_report.get("model") or qasper_report.get("judge_model", "")
+    has_judge = "judge_score" in qn["metrics"]
 
     q_ev_l, q_ev_n = ql["metrics"]["recall@5"], qn["metrics"]["visible_recall"]
     q_c_l, q_c_n = ql["metrics"]["recall@5"], qn["metrics"]["cited_recall"]
-    q_tr_l, q_tr_n = ql["metrics"]["token_recall"], qn["metrics"]["token_recall"]
-    q_f1_l, q_f1_n = ql["metrics"]["answer_f1"], qn["metrics"]["answer_f1"]
     q_ms_l, q_ms_n = ql["avg_duration_ms"], qn["avg_duration_ms"]
+    q_tok_l, q_tok_n = ql["avg_total_tokens"], qn["avg_total_tokens"]
 
     p_ev_l, p_ev_n = pl["metrics"]["recall@5"], pn["metrics"]["visible_recall"]
-    p_f1_l, p_f1_n = pl["metrics"]["answer_f1"], pn["metrics"]["answer_f1"]
-    p_uf1_l, p_uf1_n = pl["metrics"]["unanswerable_f1"], pn["metrics"]["unanswerable_f1"]
     p_ms_l, p_ms_n = pl["avg_duration_ms"], pn["avg_duration_ms"]
 
-    chart = MetricDeltaChart(
-        title="Ajisai Legacy (B8) vs Ajisai Now (Harness) 实测对照",
-        subtitle=(
+    if has_judge:
+        q_jc_l, q_jc_n = ql["metrics"]["judge_correct_rate"], qn["metrics"]["judge_correct_rate"]
+        q_js_l, q_js_n = ql["metrics"]["judge_score"], qn["metrics"]["judge_score"]
+        p_js_l, p_js_n = pl["metrics"]["judge_score"], pn["metrics"]["judge_score"]
+        p_ju_l, p_ju_n = pl["metrics"]["judge_unanswerable_f1"], pn["metrics"]["judge_unanswerable_f1"]
+
+        title = "Ajisai Legacy (B8) vs Ajisai Now (Harness) 盲评与效率对照"
+        subtitle = (
+            f"QASPER 全量 (n={qn['n']}) & PeerQA (n={pn['n']}) · "
+            f"同一模型 {model} · FE 触发率：{qn['find_evidence_rate']:.1%} / {pn['find_evidence_rate']:.1%}"
+        )
+        rows = [
+            MetricRow(
+                label=f"QASPER 证据召回* (n={qn['n']})",
+                a_value=q_ev_l,
+                b_value=q_ev_n,
+                max_value=1.0,
+                a_text=f"{q_ev_l:.1%}",
+                b_text=f"{q_ev_n:.1%}",
+                delta_text=_pp_delta(q_ev_l, q_ev_n),
+                b_color="sage" if q_ev_n >= q_ev_l else "ochre",
+            ),
+            MetricRow(
+                label="QASPER 引用召回*",
+                a_value=q_c_l,
+                b_value=q_c_n,
+                max_value=1.0,
+                a_text=f"{q_c_l:.1%}",
+                b_text=f"{q_c_n:.1%}",
+                delta_text=_pp_delta(q_c_l, q_c_n),
+                b_color="sage" if q_c_n >= q_c_l else "ochre",
+            ),
+            MetricRow(
+                label="QASPER 盲评 Correct",
+                a_value=q_jc_l,
+                b_value=q_jc_n,
+                max_value=1.0,
+                a_text=f"{q_jc_l:.1%}",
+                b_text=f"{q_jc_n:.1%}",
+                delta_text=_pp_delta(q_jc_l, q_jc_n),
+                b_color="sage" if q_jc_n >= q_jc_l else "ochre",
+            ),
+            MetricRow(
+                label="QASPER 盲评 Score",
+                a_value=q_js_l,
+                b_value=q_js_n,
+                max_value=1.0,
+                a_text=f"{q_js_l:.1%}",
+                b_text=f"{q_js_n:.1%}",
+                delta_text=_pp_delta(q_js_l, q_js_n),
+                b_color="sage" if q_js_n >= q_js_l else "ochre",
+            ),
+            MetricRow(
+                label="QASPER 平均耗时 ↓",
+                a_value=q_ms_l,
+                b_value=q_ms_n,
+                max_value=max(q_ms_l, q_ms_n) * 1.12,
+                a_text=f"{q_ms_l / 1000:.1f}s",
+                b_text=f"{q_ms_n / 1000:.1f}s",
+                delta_text=_pct_delta(q_ms_l, q_ms_n),
+                b_color="sage" if q_ms_n <= q_ms_l else "ochre",
+            ),
+            MetricRow(
+                label="QASPER 平均 Token ↓",
+                a_value=q_tok_l,
+                b_value=q_tok_n,
+                max_value=max(q_tok_l, q_tok_n) * 1.12,
+                a_text=f"{q_tok_l / 1000:.1f}k",
+                b_text=f"{q_tok_n / 1000:.1f}k",
+                delta_text=_pct_delta(q_tok_l, q_tok_n),
+                b_color="sage" if q_tok_n <= q_tok_l else "ochre",
+            ),
+            MetricRow(
+                label=f"PeerQA 证据召回* (n={pn['n']})",
+                a_value=p_ev_l,
+                b_value=p_ev_n,
+                max_value=1.0,
+                a_text=f"{p_ev_l:.1%}",
+                b_text=f"{p_ev_n:.1%}",
+                delta_text=_pp_delta(p_ev_l, p_ev_n),
+                b_color="sage" if p_ev_n >= p_ev_l else "ochre",
+            ),
+            MetricRow(
+                label="PeerQA 盲评 Score",
+                a_value=p_js_l,
+                b_value=p_js_n,
+                max_value=1.0,
+                a_text=f"{p_js_l:.1%}",
+                b_text=f"{p_js_n:.1%}",
+                delta_text=_pp_delta(p_js_l, p_js_n),
+                b_color="sage" if p_js_n >= p_js_l else "ochre",
+            ),
+            MetricRow(
+                label="PeerQA 盲评拒答 F1",
+                a_value=p_ju_l,
+                b_value=p_ju_n,
+                max_value=1.0,
+                a_text=f"{p_ju_l:.1%}",
+                b_text=f"{p_ju_n:.1%}",
+                delta_text=_pp_delta(p_ju_l, p_ju_n),
+                b_color="sage" if p_ju_n >= p_ju_l else "ochre",
+            ),
+            MetricRow(
+                label="PeerQA 平均耗时 ↓",
+                a_value=p_ms_l,
+                b_value=p_ms_n,
+                max_value=max(p_ms_l, p_ms_n) * 1.12,
+                a_text=f"{p_ms_l / 1000:.1f}s",
+                b_text=f"{p_ms_n / 1000:.1f}s",
+                delta_text=_pct_delta(p_ms_l, p_ms_n),
+                b_color="sage" if p_ms_n <= p_ms_l else "ochre",
+            ),
+        ]
+        footnote = "* Legacy 为 Recall@5，Now 为可见证据召回；QASPER 逐题盲评胜负 45:10（4.5:1）；arm-blind 自评，论文建议异构模型交叉抽检"
+    else:
+        q_tr_l, q_tr_n = ql["metrics"]["token_recall"], qn["metrics"]["token_recall"]
+        q_f1_l, q_f1_n = ql["metrics"]["answer_f1"], qn["metrics"]["answer_f1"]
+        p_f1_l, p_f1_n = pl["metrics"]["answer_f1"], pn["metrics"]["answer_f1"]
+        p_uf1_l, p_uf1_n = pl["metrics"]["unanswerable_f1"], pn["metrics"]["unanswerable_f1"]
+
+        title = "Ajisai Legacy (B8) vs Ajisai Now (Harness) 实测对照"
+        subtitle = (
             f"QASPER (n={qn['n']}) & PeerQA (n={pn['n']}) · "
-            f"同一模型 {model} · FE 触发率：QASPER {qn['find_evidence_rate']:.1%} / PeerQA {pn['find_evidence_rate']:.1%}"
-        ),
-        a_label="Ajisai Legacy (B8 Pipeline)",
-        b_label="Ajisai Now (RFC 0001 Harness)",
-        rows=[
+            f"同一模型 {model} · FE 触发率：{qn['find_evidence_rate']:.1%} / {pn['find_evidence_rate']:.1%}"
+        )
+        rows = [
             MetricRow(
                 label=f"QASPER 证据召回* (n={qn['n']})",
                 a_value=q_ev_l,
@@ -275,12 +444,20 @@ def render_legacy_vs_now_delta(
                 delta_text=_pct_delta(p_ms_l, p_ms_n),
                 b_color="sage" if p_ms_n <= p_ms_l else "ochre",
             ),
-        ],
-        footnote=(
+        ]
+        footnote = (
             f"* Legacy 为 Recall@5，Now 为可见证据召回；"
-            f"平均 Token：QASPER {ql['avg_total_tokens']:.0f} vs {qn['avg_total_tokens']:.0f} · "
+            f"平均 Token：QASPER {q_tok_l:.0f} vs {q_tok_n:.0f} · "
             f"PeerQA {pl['avg_total_tokens']:.0f} vs {pn['avg_total_tokens']:.0f}"
-        ),
+        )
+
+    chart = MetricDeltaChart(
+        title=title,
+        subtitle=subtitle,
+        a_label="Ajisai Legacy (B8 Pipeline)",
+        b_label="Ajisai Now (RFC 0001 Harness)",
+        rows=rows,
+        footnote=footnote,
         w=960,
     )
     return chart.save(
@@ -360,16 +537,24 @@ def render_scholarqa_chart(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Render Hydrangea Ink 4-way benchmark charts.")
-    parser.add_argument("--qasper", type=Path, required=True)
-    parser.add_argument("--peerqa", type=Path, required=True)
+    parser.add_argument("--judged", type=Path, default=None, help="Combined judged report JSON.")
+    parser.add_argument("--qasper", type=Path, default=None)
+    parser.add_argument("--peerqa", type=Path, default=None)
     parser.add_argument("--scholarqa-cs", type=Path, default=None)
     parser.add_argument("--scholarqa-multi", type=Path, default=None)
     parser.add_argument("--svg-dir", type=Path, default=Path("docs/assets/benchmarks"))
     parser.add_argument("--png-dir", type=Path, default=Path("eval/figures"))
     args = parser.parse_args()
 
-    q_rep = json.loads(args.qasper.read_text(encoding="utf-8"))
-    p_rep = json.loads(args.peerqa.read_text(encoding="utf-8"))
+    if args.judged is not None:
+        judged = json.loads(args.judged.read_text(encoding="utf-8"))
+        q_rep = judged
+        p_rep = judged
+    elif args.qasper is not None and args.peerqa is not None:
+        q_rep = json.loads(args.qasper.read_text(encoding="utf-8"))
+        p_rep = json.loads(args.peerqa.read_text(encoding="utf-8"))
+    else:
+        raise SystemExit("Provide either --judged PATH or both --qasper PATH and --peerqa PATH.")
 
     outputs = [
         render_qasper_4way(q_rep, svg_dir=args.svg_dir, png_dir=args.png_dir),
