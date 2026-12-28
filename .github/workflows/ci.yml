@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "latest-known"
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Lint with ruff
+        run: uv run --no-sync ruff check src tests
+
+      - name: Run behavior and regression tests
+        run: uv run --no-sync pytest -q
+
+      - name: Verify wheel bundles locale catalogs
+        if: matrix.python-version == '3.11'
+        run: |
+          uv build --wheel --out-dir dist-ci
+          uv run --no-sync python -c "
+          import glob, zipfile
+          wheels = glob.glob('dist-ci/*.whl')
+          assert len(wheels) == 1, wheels
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          for expected in ('ajisai/locales/zh-CN.json', 'ajisai/locales/en-US.json'):
+              assert expected in names, f'Missing {expected} in wheel'
+          print('Wheel verified:', wheels[0])
+          "
