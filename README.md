@@ -41,7 +41,25 @@ uv run pytest
 
 ## 评测与消融基准
 
-仓库内置三组对照基准（**CiteME** / **QASPER** / **ScholarQA-CS + ALCE**）与**五阶控制变量消融实验**，统一输出 Hydrangea Ink SVG / 300-DPI PNG 图表。详见 [eval/README.md](eval/README.md)（含 2026-12-28 阶段实测记录与图表）。
+仓库内置三组对照基准（**CiteME** / **QASPER** / **ScholarQA-CS + ALCE**）与**五阶控制变量消融实验**，统一输出 Hydrangea Ink SVG / 300-DPI PNG 图表。
+
+阶段实测汇总（2026-12-28，`gpt-6-luna` + 独立进程 `powercontext==1.6.4`）：
+
+| 基准 | 基线对照 | Ajisai Agent | 关键结论 |
+| :--- | :--- | :--- | :--- |
+| **CiteME**（`builtin-sample`, n=5） | Fixed: R@5 `80.0%` / MRR `0.80` | **R@5 `100.0%` / MRR `0.90`**（`15.5s`） | OpenAlex 引文回溯将此前未命中的 `ReAct` 救回 #1（Replan 补救率 `20.0%`） |
+| **QASPER**（`v0.3-dev`, n=6） | Naive: R@1 `12.5%` / R@5 `66.7%` / 章节 `0%`<br>Fixed: R@1 `20.8%` / R@5 `62.5%` | **R@1 `70.8%` / R@5 `91.7%` / 章节 `100%`**<br>正文 F1 **`32.1%`**（2/6 早停） | 章节感知索引 + 加权多路 RRF + 门控重排全面领先（Replan 补救率 `33.3%`） |
+| **五阶消融**（QASPER, n=6） | `Single Query`: R@1 `20.8%` / R@5 `62.5%` / F1 `33.4%` | **`+RRF → +Rerank`**: R@1 **`45.8%`** / R@3 **`75.0%`** / R@5 **`75.0%`** / F1 **`35.5%`** | 查询融合与重排收益最稳定单调；单篇无状态 QA 不体现跨会话记忆优势 |
+| **ScholarQA-CS + ALCE**（n=2, 0 外部警告） | Fixed: ALCE P/R `71.4% / 68.8%`（`5.0` 引用，`44.5s`） | **ALCE P/R `75.0% / 75.0%`**（`8.5` 引用，`98.2s`） | 锚点核验率 `100%`；拆解 arXiv 超时并接入 OpenAlex Key 后耗时降 **60%** |
+
+![QASPER Recall@K](docs/assets/benchmarks/qasper-recall-curve.svg)
+
+![Ajisai 五阶消融曲线](docs/assets/benchmarks/ablation-progression.svg)
+
+- **诚实边界**：当前样本量较小（`n=2~6`），ScholarQA-CS 的 ALCE 为同模型评判且排除了 arXiv-only 限流的 `naive_rag`；正式论文实验需扩充样本并引入跨模型评委。
+- **架构启示**：PowerContext 的作用域记忆价值应在**多文献、跨轮次/跨会话研究项目**中单独开展对照验证，而非单篇短问答。
+
+完整逐套件数据、全部图表与复现命令见 [eval/README.md](eval/README.md)。
 
 ## 提示词与文案
 
