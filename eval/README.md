@@ -76,7 +76,21 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 
 相比 `Naive RAG`（`R@5 63.05% / MRR@5 0.462 / F1 20.67%`）与 `Fixed Pipeline`（`R@5 57.35% / MRR@5 0.472`），**`Ajisai Core（开启重规划）`** 将 `R@5` 提升至 **`81.06%`**、`MRR@5` 提升至 **`0.756`**、正文 F1 提升至 **`26.91%`**；相对 **`Ajisai Version B4`**（`7f195a6`），`R@5 +7.99pp`、`R@3 +13.38pp`、正文 F1 `+4.61pp`。[逐题数据与评测明细](../docs/benchmarks/qasper-replan-50.md)
 
-### 5.2 CiteME 论文补引检索（`builtin-sample`, n=5）
+### 5.2 PeerQA（NAACL 2025）审稿问答与拒答对照（n=12）
+
+基于提交 `49d98b1` 隔离实测（8 道可回答 + 4 道不可回答）：
+
+![PeerQA 2025 证据召回曲线](../docs/assets/benchmarks/peerqa-recall-curve.svg)
+
+![PeerQA 2025 检索、回答与拒答对比](../docs/assets/benchmarks/peerqa-summary.svg)
+
+| 系统 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | 正文 F1 | 拒答准确率 | 拒答 F1 | 锚点可定位率 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 52.1% | 83.3% | 95.8% | 0.781 | **22.7%** | 75.0% | 40.0% | 0.0% | 1.9s |
+| Fixed Pipeline | 33.3% | 55.8% | 87.1% | 0.588 | 21.1% | 83.3% | 80.0% | 87.5% | 5.6s |
+| **Ajisai Agent** | **85.0%** | **97.5%** | **97.5%** | **0.938** | 18.2% | **91.7%** | **88.9%** | **100.0%** | 23.2s |
+
+### 5.3 CiteME 论文补引检索（`builtin-sample`, n=5）
 
 ![CiteME Recall@K](../docs/assets/benchmarks/citeme-recall-curve.svg)
 
@@ -88,7 +102,7 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 
 > OpenAlex `referenced_works` 引文回溯将 `ReAct`（`citeme_sample_01`）从后续论文跳回原文并排到 **#1**（`MRR=1.0`）。
 
-### 5.3 QASPER 全文精读三组对照（`qasper:v0.3-dev`, n=6）
+### 5.4 QASPER 全文精读三组对照（`qasper:v0.3-dev`, n=6）
 
 ![QASPER Recall@K](../docs/assets/benchmarks/qasper-recall-curve.svg)
 
@@ -98,7 +112,7 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 | Fixed Pipeline | 20.8% | 54.2% | 62.5% | **100.0%** | 34.5% | **100.0%** | 0.0% | 5.7s |
 | **Ajisai Agent** | **37.5%** | **91.7%** | **91.7%** | **100.0%** | **38.5%** | **100.0%** | **16.7%** | 36.4s |
 
-### 5.4 五阶严格累加消融实验（`qasper:v0.3-dev`, n=6）
+### 5.5 五阶严格累加消融实验（`qasper:v0.3-dev`, n=6）
 
 固定同一模型、同一章节锚点切分与同一结构化生成核，`+Extraction` 复用 `+Replan` 同题检索锚点，逐阶验证模块贡献：
 
@@ -112,14 +126,25 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 | `+Replan` *(recovery 16.7%)* | 54.2% | **91.7%** | **91.7%** | 42.7% | 100.0% | 14.9s |
 | **`+Extraction`** *(复用锚点)* | **54.2%** | **91.7%** | **91.7%** | **42.9%** | **100.0%** | 21.0s |
 
-### 5.5 ScholarQA-CS + ALCE 端到端综合（n=2, `max_papers=3`, 0 外部检索警告）
+### 5.6 ScholarQA-CS 加权 Rubric + ALCE（n=3, `max_papers=3`, 0 外部检索警告）
 
-![ScholarQA-CS + ALCE 对比](../docs/assets/benchmarks/scholarqa-alce-summary.svg)
+![ScholarQA-CS 科研综合与 Rubric/ALCE 对比](../docs/assets/benchmarks/scholarqa-cs-summary.svg)
 
-| 系统 | 锚点核验率 | ALCE Precision | ALCE Recall | 平均核验引用数 | 平均耗时 |
-|---|---:|---:|---:|---:|---:|
-| Fixed Pipeline | 100.0% | 71.4% | 68.8% | 5.0 | 44.5s |
-| **Ajisai Agent** | **100.0%** | **75.0%** | **75.0%** | **8.5** | **98.2s** |
+| 系统 | 完成率 | 锚点核验率 | ALCE Precision | ALCE Recall | Rubric 覆盖率 | 平均核验引用 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 100% | 0.0% | 0.0% | 0.0% | 8.7% | 0.0 | 10.1s |
+| Fixed Pipeline | 100% | **100.0%** | 23.9% | 23.9% | 14.6% | 3.3 | 29.9s |
+| **Ajisai Agent** | 100% | **100.0%** | **65.8%** | **58.3%** | **21.4%** | **9.3** | 96.4s |
+
+### 5.7 ScholarQA-Multi 跨学科综合与参考对齐（n=3, `max_papers=3`, 0 外部检索警告）
+
+![ScholarQA-Multi 跨学科科研综合与参考对齐对比](../docs/assets/benchmarks/scholarqa-multi-summary.svg)
+
+| 系统 | 完成率 | 锚点核验率 | ALCE Precision | ALCE Recall | 参考对齐总分 | 覆盖 / 一致 / 引用支撑 | 平均核验引用 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 100% | 0.0% | 0.0% | 0.0% | 53.4% | 36.7% / **86.0%** / 37.7% | 0.0 | 10.5s |
+| Fixed Pipeline | 100% | **100.0%** | 27.5% | 25.6% | 50.8% | 36.3% / 65.7% / 50.3% | 3.0 | 53.7s |
+| **Ajisai Agent** | 100% | **100.0%** | **57.1%** | **51.8%** | **60.1%** | **44.0%** / 85.3% / **51.0%** | **6.7** | 104.0s |
 
 ### QASPER 排序诊断
 

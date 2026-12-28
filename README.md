@@ -41,7 +41,7 @@ uv run pytest
 
 ## 评测与消融基准
 
-仓库内置三组对照基准（**CiteME** / **QASPER** / **ScholarQA-CS + ALCE**）与**五阶控制变量消融实验**，统一输出 Hydrangea Ink SVG / 300-DPI PNG 图表。
+仓库内置多组对照基准（**CiteME** / **QASPER** / **PeerQA (2025)** / **ScholarQA-CS & Multi**）与**五阶控制变量消融实验**，统一输出 Hydrangea Ink SVG / 300-DPI PNG 图表。
 
 ### QASPER 50 题全链路对照
 
@@ -59,16 +59,34 @@ uv run pytest
 
 ![QASPER 50 题全链路演进核心指标对照](docs/assets/benchmarks/qasper-replan-50-summary.svg)
 
+### PeerQA（NAACL 2025）审稿问答与拒答对照（n=12）
+
+基于提交 `49d98b1` 隔离实测（8 道可回答 + 4 道不可回答，`gpt-6-luna`）：
+
+| 系统 | R@1 | R@3 | R@5 | MRR@5 | 正文 F1 | 拒答准确率 | 拒答 F1 | 锚点可定位率 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 52.1% | 83.3% | 95.8% | 0.781 | **22.7%** | 75.0% | 40.0% | 0.0% | 1.9s |
+| Fixed Pipeline | 33.3% | 55.8% | 87.1% | 0.588 | 21.1% | 83.3% | 80.0% | 87.5% | 5.6s |
+| **Ajisai Agent** | **85.0%** | **97.5%** | **97.5%** | **0.938** | 18.2% | **91.7%** | **88.9%** | **100.0%** | 23.2s |
+
+![PeerQA 2025 证据召回曲线](docs/assets/benchmarks/peerqa-recall-curve.svg)
+
+![PeerQA 2025 检索、回答与拒答对比](docs/assets/benchmarks/peerqa-summary.svg)
+
 ### 多基准与五阶严格累加消融
 
-基于 `gpt-6-luna` 与独立进程 `powercontext==1.6.4` 的最新实测结果（2026-12-28）：
+基于 `gpt-6-luna` 与独立进程 `powercontext==1.6.4` 的最新实测结果：
 
 | 基准 | 基线对照 | Ajisai Agent | 关键结论 |
 | :--- | :--- | :--- | :--- |
 | **CiteME**（`builtin-sample`, n=5） | Fixed: R@5 `80.0%` / MRR `0.80` | **R@5 `100.0%` / MRR `0.90`**（`15.5s`） | OpenAlex 引文回溯将 `ReAct` 救回 #1（Replan 补救率 `20.0%`） |
-| **QASPER 三组对照**（`v0.3-dev`, n=6） | Naive: R@5 `66.7%` / F1 `25.4%`<br>Fixed: R@5 `62.5%` / F1 `34.5%` | **R@3/R@5 `91.7%` / 章节 `100%` / 正文 F1 `38.5%`** | 确定性锚点可追溯率 `100%`（Replan 补救率 `16.7%`） |
-| **五阶严格累加消融**（`v0.3-dev`, n=6） | `Single Query`: R@1 `20.8%` / R@5 `62.5%` / F1 `36.4%` | **`+RRF → +Rerank → +Replan → +Extraction`**: **R@1 `54.2%` / R@3/R@5 `91.7%` / F1 `42.9%`** | 检索与问答指标逐阶单调提升 |
-| **ScholarQA-CS + ALCE**（n=2, 0 外部警告） | Fixed: ALCE P/R `71.4% / 68.8%`（`5.0` 引用，`44.5s`） | **ALCE P/R `75.0% / 75.0%`**（`8.5` 引用，`98.2s`） | 锚点核验率 `100%` |
+| **ScholarQA-CS**（`max_papers=3`, n=3, 0 警告） | Naive: ALCE `0/0` / Rubric `8.7%`<br>Fixed: ALCE `23.9%/23.9%` / Rubric `14.6%` | **ALCE `65.8%/58.3%` / Rubric `21.4%`**（`9.3` 引用） | 锚点核验率 `100%`，ALCE P/R 较 Fixed **`+41.9/+34.4pp`** |
+| **ScholarQA-Multi**（生物医学, n=3, 0 警告） | Naive: ALCE `0/0` / 参考对齐 `53.4%`<br>Fixed: ALCE `27.5%/25.6%` / 参考对齐 `50.8%` | **ALCE `57.1%/51.8%` / 参考对齐 `60.1%`**（`6.7` 引用） | 跨学科仍领先 Fixed **`+29.6/+26.2pp`**（参考对齐 **`+9.3pp`**） |
+| **五阶严格累加消融**（`QASPER`, n=6） | `Single Query`: R@1 `20.8%` / R@5 `62.5%` / F1 `36.4%` | **`+RRF → +Rerank → +Replan → +Extraction`**: **R@1 `54.2%` / R@3/R@5 `91.7%` / F1 `42.9%`** | 检索与问答指标逐阶单调提升 |
+
+![ScholarQA-CS 科研综合与 Rubric/ALCE 对比](docs/assets/benchmarks/scholarqa-cs-summary.svg)
+
+![ScholarQA-Multi 跨学科科研综合与参考对齐对比](docs/assets/benchmarks/scholarqa-multi-summary.svg)
 
 ![Ajisai 五阶消融曲线](docs/assets/benchmarks/ablation-progression.svg)
 
