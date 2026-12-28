@@ -643,6 +643,16 @@ class LocalIndexStore:
             return None
         return ResearchRunResult.model_validate_json(row["result_json"])
 
+    async def previous_task(self, project_id: str) -> str | None:
+        """Only completed work can supply follow-up context."""
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                "SELECT task FROM runs WHERE project_id = ? AND status = 'completed' "
+                "ORDER BY completed_at DESC LIMIT 1", (project_id,)
+            )
+            row = await cur.fetchone()
+        return row["task"] if row else None
+
     async def list_runs(self, project_id: str) -> list[ResearchRunResult]:
         async with self._connect() as conn:
             cur = await conn.execute(

@@ -20,7 +20,8 @@ def route_memory_policy(
     paper_count: int,
 ) -> MemoryPolicy:
     """Select how PowerContext scoped memory participates for the current research task."""
-    if "compare" in request.actions or paper_count > 1 or request.max_papers > 1:
+    # The desktop enables all outputs by default. A paper budget is not a scope.
+    if request.actions == ["compare"] or paper_count > 1:
         return MemoryPolicy(
             scenario="multi_paper_research",
             use_for_planning=True,

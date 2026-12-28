@@ -173,6 +173,7 @@ async def evaluate_coverage(
             role="user",
             content=build_evaluator_prompt(
                 objective=plan.objective,
+                aspects={s.subtask_id: s.goal for s in plan.subtasks},
                 count=len(ingested_paper_ids),
                 max_papers=request.max_papers,
                 anchors=recalled_anchors,

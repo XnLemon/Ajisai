@@ -154,6 +154,7 @@ async def run_compare_workflow(
     scope_id: str,
     task: str,
     search_queries: list[str] | None = None,
+    excluded_ids: frozenset[str] = frozenset(),
     draft: DraftDocument | None = None,
     paper_ids: list[str] | None = None,
     recall_bundle: MemoryRecallBundle | None = None,
@@ -187,6 +188,7 @@ async def run_compare_workflow(
         memory_ids=bundle.referenced_source_ids(),
         explicit_scope=bool(paper_ids),
         search_queries=search_queries,
+        excluded_ids=excluded_ids,
     )
     enriched_bundle = bundle.model_copy(update={"anchors": selected})
     raw = await llm.structured_output(

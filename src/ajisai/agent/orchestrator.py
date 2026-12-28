@@ -17,7 +17,12 @@ from ajisai.agent.decisions import (
     select_papers_to_ingest,
     summarize_tool_data,
 )
-from ajisai.agent.evidence import extract_evidence_items, format_evidence_items
+from ajisai.agent.evidence import (
+    EvidencePipelineConfig,
+    extract_evidence_items,
+    format_evidence_items,
+    retrieve_and_extract_evidence,
+)
 from ajisai.agent.policy import (
     MemoryPolicy,
     route_memory_policy,
@@ -127,38 +132,43 @@ class ResearchAgentOrchestrator:
                 if inspect_res.ok:
                     draft_summary_data = inspect_res.data
 
-            # Step 2: Autonomous Plan generation
+            # Route before planning. A completed task, not an in-flight run, is prior context.
+            previous = await self._local_index.previous_task(project.project_id)
+            existing = await self._local_index.list_papers(project.project_id, ingested_only=True)
+            memory_policy = route_memory_policy(
+                request, has_prior_runs=bool(previous), paper_count=len(existing)
+            )
+            if previous and memory_policy.use_for_planning:
+                draft_summary_data["previous_task"] = previous[:1000]
+
             t_llm = time.perf_counter()
             plan = await self._create_plan(
                 request, ctx.draft, draft_summary_data, strict_llm=request.strict_llm
             )
             ctx.metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
             ctx.run_result.plan = plan
+            state = ResearchState.from_plan(plan)
+            state.memory_policy = memory_policy
+            ctx.run_result.research_state = state
             await self._local_index.save_run(ctx.run_result)
             await ctx.emit("plan_created", plan.model_dump(mode="json"))
 
-            # Step 3: Iterative Search / Trace -> Ingest -> 4-State Evaluate -> Replan loop
-            state = ResearchState.from_plan(plan)
-            prior_runs = [
-                r for r in await self._local_index.list_runs(project.project_id) if r.run_id != ctx.run_id
-            ]
-            ingested_existing = await self._local_index.list_papers(
-                project.project_id, ingested_only=True
-            )
+            # Step 3: Update the route if discovery expands a single-paper scope.
+            ctx.tool_ctx.local_recall_only = not memory_policy.use_for_retrieval
+            plan, ingested_paper_ids = await self._execute_research_loop(ctx, plan, state)
             memory_policy = route_memory_policy(
                 request,
-                has_prior_runs=bool(prior_runs),
-                paper_count=len(ingested_existing),
-            )
-            retrieval_policy = route_retrieval_policy(
-                request.task,
-                multi_paper=(memory_policy.scenario == "multi_paper_research"),
-                explicit_extract=request.extract_evidence,
+                has_prior_runs=bool(previous),
+                paper_count=len(ingested_paper_ids) or len(existing),
             )
             state.memory_policy = memory_policy
-            state.retrieval_policy = retrieval_policy
-            ctx.run_result.research_state = state
-            plan, ingested_paper_ids = await self._execute_research_loop(ctx, plan, state)
+            state.retrieval_policy = route_retrieval_policy(
+                request.task,
+                multi_paper=memory_policy.scenario == "multi_paper_research",
+                explicit_extract=request.extract_evidence,
+                evidence_replan=ctx.metrics.replan_count
+                < min(request.max_replan_rounds, self._settings.max_replan_rounds),
+            )
 
             # Step 4: Recall unified paper evidence bundle from PowerContext + local index
             shared_bundle = await self._build_shared_evidence_bundle(
@@ -406,6 +416,8 @@ class ResearchAgentOrchestrator:
             recall_query = build_bilingual_recall_query(
                 request.task, request.target_section, plan.search_queries
             )
+            if len(ingested_paper_ids) > 1:
+                ctx.tool_ctx.local_recall_only = False
             recall_res = await ctx.call_tool(
                 "recall_memory",
                 query=recall_query,
@@ -417,7 +429,9 @@ class ResearchAgentOrchestrator:
 
             recalled_list = recall_res.data.get("anchors", []) if recall_res.ok else []
             recalled_ids = [
-                str(a["source_id"]) for a in recalled_list if isinstance(a, dict) and a.get("source_id")
+                str(a["source_id"])
+                for a in recalled_list
+                if isinstance(a, dict) and a.get("source_id")
             ]
             new_ev_count, dup_ratio = state.register_candidates(
                 recalled_ids, round_idx=round_idx + 1
@@ -450,8 +464,14 @@ class ResearchAgentOrchestrator:
             decision_action = evaluation.recommended_action or (
                 "stop" if evaluation.sufficient else "expand_search"
             )
-            if decision_status == "sufficient" and recalled_ids:
-                state.promote_accepted(recalled_ids[:5], round_idx=round_idx + 1)
+            # Only attribute evidence the evaluator actually saw and linked.
+            linked = {
+                sid
+                for aspect in state.aspects
+                for sid in evaluation.aspect_sources.get(aspect.aspect_id, [])
+            }
+            accepted = [sid for sid in recalled_ids[:10] if sid in linked]
+            state.promote_accepted(accepted, round_idx=round_idx + 1)
             state.record_evaluation_round(
                 round_index=round_idx + 1,
                 new_papers=new_papers_delta,
@@ -461,7 +481,8 @@ class ResearchAgentOrchestrator:
                 status=decision_status,
                 missing_aspects=list(evaluation.missing_aspects),
                 conflicts_detected=list(evaluation.conflicts_detected),
-                accepted_evidence_ids=recalled_ids[:5] if decision_status == "sufficient" else [],
+                accepted_evidence_ids=accepted,
+                aspect_sources=evaluation.aspect_sources,
             )
             metrics.round_decisions.append(
                 RoundDecision(
@@ -617,13 +638,20 @@ class ResearchAgentOrchestrator:
         final_recall_query = build_bilingual_recall_query(
             ctx.request.task, ctx.request.target_section, plan.search_queries
         )
+        state = ctx.run_result.research_state
+        assert state and state.retrieval_policy
+        policy = state.retrieval_policy
+        queries = plan.search_queries[:3] if policy.expand_queries else []
+        scope = ingested_paper_ids or None
         t_mem = time.perf_counter()
         if memory_policy is not None and not memory_policy.use_for_retrieval:
             local_anchors = await self._local_index.search_anchors_multi_rrf(
                 ctx.project.project_id,
-                [ctx.request.task, *plan.search_queries[:3]],
+                [ctx.request.task, *queries],
                 kind="paper",
-                limit=16,
+                doc_ids=scope,
+                limit=policy.pool_k,
+                query_weights=[1.35, *([1.0] * len(queries))],
             )
             shared_bundle = MemoryRecallBundle(
                 scope_id=ctx.scope_id,
@@ -637,21 +665,64 @@ class ResearchAgentOrchestrator:
                 ctx.scope_id,
                 ctx.request.task,
                 kind="paper",
-                limit=16,
-                extra_queries=plan.search_queries[:3],
+                doc_ids=scope,
+                limit=policy.pool_k,
+                extra_queries=queries,
             )
         if memory_policy is not None and not memory_policy.use_for_generation:
             shared_bundle = shared_bundle.model_copy(
                 update={"prepared_context": "", "memory_hits": []}
             )
-        # Ensure every ingested paper contributes grounded anchors even if lexical overlap varies
-        anchors_by_id = {a.source_id: a for a in shared_bundle.anchors}
-        for pid in ingested_paper_ids:
-            per_paper = await self._local_index.search_anchors_fts(
-                ctx.project.project_id, final_recall_query, kind="paper", doc_ids=[pid], limit=3
-            )
-            for anchor in per_paper:
-                anchors_by_id.setdefault(anchor.source_id, anchor)
+        ctx.metrics.memory_ms += int((time.perf_counter() - t_mem) * 1000)
+        ctx.metrics.memory_backend = shared_bundle.backend
+
+        # Reuse planner expansion and the first recall. Extract only once after adding
+        # multi-paper coverage and draft anchors. A failed ranker keeps raw recall.
+        ranked = shared_bundle.anchors
+        if ranked:
+            started = time.perf_counter()
+            try:
+                result = await retrieve_and_extract_evidence(
+                    query=ctx.request.task,
+                    project_id=ctx.project.project_id,
+                    local_index=self._local_index,
+                    llm=self._llm,
+                    doc_ids=scope,
+                    initial_pool=ranked,
+                    planner_queries=queries,
+                    config=EvidencePipelineConfig.from_policy(policy, extract_evidence=False),
+                )
+                ranked = result.anchors
+                state.record_evidence_selection(
+                    [a.source_id for a in ranked], result.evidence_records, result.replan_accepted
+                )
+                ctx.metrics.evidence_replan_count = result.replan_count
+            except Exception as exc:
+                if ctx.request.strict_llm:
+                    raise
+                state.evidence_fallback = True
+                logger.warning("Using original recall after evidence ranking failed: %s", exc)
+            ctx.metrics.llm_ms += int((time.perf_counter() - started) * 1000)
+
+        t_mem = time.perf_counter()
+        anchors_by_id = {a.source_id: a for a in ranked}
+        if policy.profile == "multi_paper_synthesis":
+            # Preserve linked memory passages for B6 unless explicitly rejected.
+            linked_ids = shared_bundle.referenced_source_ids()
+            rejected_ids = {r.source_id for r in state.evidence if r.status == "rejected"}
+            for anchor in shared_bundle.anchors:
+                if anchor.source_id in linked_ids and anchor.source_id not in rejected_ids:
+                    anchors_by_id.setdefault(anchor.source_id, anchor)
+            # Keep B6 coverage for papers missed by the shared top-K.
+            for pid in ingested_paper_ids:
+                if any(a.doc_id == pid for a in ranked):
+                    continue
+                per_paper = await self._local_index.search_anchors_fts(
+                    ctx.project.project_id, final_recall_query, kind="paper", doc_ids=[pid], limit=3
+                )
+                for anchor in per_paper:
+                    if anchor.source_id not in rejected_ids:
+                        anchors_by_id.setdefault(anchor.source_id, anchor)
         if ctx.draft is not None:
             draft_anchors = await self._local_index.list_anchors(
                 ctx.project.project_id, kind="draft", doc_id=ctx.draft.draft_id, limit=4
@@ -660,9 +731,8 @@ class ResearchAgentOrchestrator:
                 anchors_by_id.setdefault(anchor.source_id, anchor)
         shared_bundle = shared_bundle.model_copy(update={"anchors": list(anchors_by_id.values())})
         ctx.metrics.memory_ms += int((time.perf_counter() - t_mem) * 1000)
-        ctx.metrics.memory_backend = shared_bundle.backend
 
-        if ctx.request.extract_evidence and shared_bundle.anchors:
+        if policy.extract_evidence and shared_bundle.anchors:
             t_llm = time.perf_counter()
             try:
                 extracted_items = await extract_evidence_items(
@@ -731,6 +801,11 @@ class ResearchAgentOrchestrator:
                 scope_id=ctx.scope_id,
                 task=ctx.request.task,
                 search_queries=plan.search_queries[:3],
+                excluded_ids=frozenset(
+                    record.source_id
+                    for record in ctx.run_result.research_state.evidence
+                    if record.status == "rejected"
+                ),
                 draft=ctx.draft,
                 paper_ids=ingested_paper_ids or None,
                 recall_bundle=shared_bundle,

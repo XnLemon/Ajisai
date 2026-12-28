@@ -40,6 +40,8 @@ class AnchorRerank(BaseModel):
 class ReplanAuditDecision(BaseModel):
     """Diff-only audit deciding whether a replan top-K proposal improves over round 1."""
 
+    added_source_ids: list[str] = Field(default_factory=list)
+    dropped_source_ids: list[str] = Field(default_factory=list)
     new_support: str = "none"
     lost_support: str = "none"
     accept: bool = False
@@ -115,14 +117,15 @@ class EvidencePipelineResult:
         sections: list[str] = []
         if self.prepared_context.strip() or self.memory_hits_text.strip():
             mem_parts = [
-                part for part in (self.prepared_context.strip(), self.memory_hits_text.strip()) if part
+                part
+                for part in (self.prepared_context.strip(), self.memory_hits_text.strip())
+                if part
             ]
             sections.append("Scoped Memory:\n" + "\n".join(mem_parts))
         if self.evidence_items:
             sections.append(format_evidence_items(self.evidence_items))
         anchor_block = "\n\n".join(
-            f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}"
-            for a in self.anchors
+            f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}" for a in self.anchors
         )
         sections.append(f"Anchors:\n{anchor_block or '(none)'}")
         return "\n\n".join(sections)
@@ -149,7 +152,9 @@ async def _propose_queries(
     context_title: str = "",
     temperature: float = 0.0,
 ) -> list[str]:
-    user_body = f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
+    user_body = (
+        f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
+    )
     plan = await llm.structured_output(
         [
             ChatMessage(role="system", content=QUERY_EXPANSION_SYSTEM_PROMPT),
@@ -235,20 +240,19 @@ async def _rerank_candidates(
     return ordered
 
 
-_EMPTY_AUDIT_MARKERS = frozenset({"", "none", "n/a", "no"})
-
-
-def _normalize_audit_decision(decision: ReplanAuditDecision) -> ReplanAuditDecision:
-    """Reconcile self-contradictory `accept` booleans against explicit audit fields."""
-    new_val = decision.new_support.strip().lower().rstrip(".")
-    lost_val = decision.lost_support.strip().lower().rstrip(".")
-    has_new = new_val not in _EMPTY_AUDIT_MARKERS and not new_val.startswith("none ")
-    has_lost = lost_val not in _EMPTY_AUDIT_MARKERS and not lost_val.startswith("none ")
-    if not has_new:
-        return decision.model_copy(update={"accept": False})
-    if has_new and not has_lost:
-        return decision.model_copy(update={"accept": True})
-    return decision
+def _normalize_audit_decision(
+    decision: ReplanAuditDecision, added_ids: set[str]
+) -> ReplanAuditDecision:
+    """Never invent consent or accept unsupported citations from the auditor."""
+    accept = (
+        decision.accept
+        and bool(decision.added_source_ids)
+        and set(decision.added_source_ids) <= added_ids
+        and not decision.dropped_source_ids
+        and decision.lost_support.strip().lower().rstrip(".") in {"", "none"}
+        and decision.new_support.strip().lower().rstrip(".") not in {"", "none"}
+    )
+    return decision.model_copy(update={"accept": accept})
 
 
 async def audit_replan_acceptance(
@@ -298,7 +302,7 @@ async def audit_replan_acceptance(
         ReplanAuditDecision,
         temperature=temperature,
     )
-    return _normalize_audit_decision(decision)
+    return _normalize_audit_decision(decision, prop_set - r1_set)
 
 
 async def _check_evidence_sufficiency(
@@ -337,8 +341,7 @@ async def extract_evidence_items(
         return []
     valid_ids = {a.source_id for a in anchors}
     anchor_block = "\n\n".join(
-        f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}"
-        for a in anchors
+        f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}" for a in anchors
     )
     header = f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
     extracted = await llm.structured_output(
@@ -368,6 +371,9 @@ async def retrieve_and_extract_evidence(
     doc_ids: list[str] | None = None,
     memory_bridge: PowerContextBridge | None = None,
     scope_id: str | None = None,
+    initial_pool: list[SourceAnchor] | None = None,
+    planner_queries: list[str] | None = None,
+    initial_ranking: list[str] | None = None,
 ) -> EvidencePipelineResult:
     """Execute the shared, configurable retrieval -> rerank -> replan -> extraction pipeline."""
     top_k = max(1, config.top_k)
@@ -376,7 +382,9 @@ async def retrieve_and_extract_evidence(
 
     result = EvidencePipelineResult(tool_calls=1, ok_calls=1)
 
-    async def _fetch_pool(extra_queries: list[str], extra_weights: list[float], limit: int) -> list[SourceAnchor]:
+    async def _fetch_pool(
+        extra_queries: list[str], extra_weights: list[float], limit: int
+    ) -> list[SourceAnchor]:
         if use_mem:
             assert memory_bridge is not None and scope_id is not None
             bundle = await memory_bridge.recall(
@@ -406,8 +414,8 @@ async def retrieve_and_extract_evidence(
             project_id, query, kind=kind, doc_ids=doc_ids, limit=limit
         )
 
-    initial_queries: list[str] = []
-    if config.expand_queries and not config.conditional_expand:
+    initial_queries = list(planner_queries or [])
+    if initial_pool is None and config.expand_queries and not config.conditional_expand:
         initial_queries = await _propose_queries(
             llm,
             query,
@@ -418,7 +426,11 @@ async def retrieve_and_extract_evidence(
         result.ok_calls += len(initial_queries)
 
     fetch_limit = pool_k if (config.rerank or config.evidence_replan) else top_k
-    pool = await _fetch_pool(initial_queries, [1.0] * len(initial_queries), fetch_limit)
+    pool = (
+        initial_pool[:fetch_limit]
+        if initial_pool is not None
+        else await _fetch_pool(initial_queries, [1.0] * len(initial_queries), fetch_limit)
+    )
 
     state = ResearchState(objective=query)
     state.register_candidates([a.source_id for a in pool], round_idx=1)
@@ -456,9 +468,7 @@ async def retrieve_and_extract_evidence(
                 if config.trace_retrieval:
                     result.queries["replan"] = [query, *rewritten]
                     result.stages["second_pool"] = pool2
-                candidate_pool = _merge_unique_anchors(
-                    pool2, round1_top, limit=pool_k + top_k
-                )
+                candidate_pool = _merge_unique_anchors(pool2, round1_top, limit=pool_k + top_k)
 
         if config.rerank and len(candidate_pool) > 1:
             ranked = await _rerank_candidates(
@@ -475,18 +485,21 @@ async def retrieve_and_extract_evidence(
             final_anchors = candidate_pool[:top_k]
     else:
         if config.rerank and len(pool) > 1:
-            round1_ranked = await _rerank_candidates(
-                llm,
-                query,
-                pool[:pool_k],
-                context_title=context_title,
-                temperature=config.decision_temperature,
-                max_preview_chars=config.max_preview_chars,
-            )
-            if config.retrieval_prior_guard:
-                round1_ranked = apply_retrieval_prior_guard(
-                    round1_ranked, pool, top_k=top_k
+            if initial_ranking is not None:
+                # Paired replay fixes only the first ranking. Re-evaluate downstream decisions.
+                by_id = {a.source_id: a for a in pool}
+                round1_ranked = [by_id[sid] for sid in initial_ranking]
+            else:
+                round1_ranked = await _rerank_candidates(
+                    llm,
+                    query,
+                    pool[:pool_k],
+                    context_title=context_title,
+                    temperature=config.decision_temperature,
+                    max_preview_chars=config.max_preview_chars,
                 )
+            if config.retrieval_prior_guard:
+                round1_ranked = apply_retrieval_prior_guard(round1_ranked, pool, top_k=top_k)
         else:
             round1_ranked = list(pool)
 
@@ -521,9 +534,7 @@ async def retrieve_and_extract_evidence(
                 if config.trace_retrieval:
                     result.queries["replan"] = [query, *rewritten]
                     result.stages["second_pool"] = pool2
-                merged_pool = _merge_unique_anchors(
-                    pool2, round1_top, limit=pool_k + top_k
-                )
+                merged_pool = _merge_unique_anchors(pool2, round1_top, limit=pool_k + top_k)
                 round1_set = set(round1_ids)
                 has_unseen_beyond_top = any(a.source_id not in round1_set for a in pool2)
                 if config.replan_acceptance_gate and not has_unseen_beyond_top:

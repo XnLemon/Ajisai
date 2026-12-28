@@ -69,8 +69,8 @@ class ResearchTaskRequest(BaseModel):
         default=False,
         description="When true (benchmark mode), fail loudly instead of falling back on LLM errors.",
     )
-    extract_evidence: bool = Field(
-        default=False,
+    extract_evidence: bool | None = Field(
+        default=None,
         description="When true, extract structured EvidenceItem facts before synthesis workflows.",
     )
 
@@ -100,6 +100,7 @@ class EvaluationResult(BaseModel):
     """Self-evaluation judgment deciding whether to stop, expand search, trace refs, or cross-verify."""
 
     sufficient: bool
+    aspect_sources: dict[str, list[str]] = Field(default_factory=dict)
     status: EvidenceStatus | None = None
     recommended_action: ReplanAction | None = None
     coverage_score: float = Field(ge=0.0, le=1.0)
@@ -245,6 +246,7 @@ class RunMetrics(BaseModel):
     failed_tool_calls: int = 0
     tool_accuracy: float = 0.0
     replan_count: int = 0
+    evidence_replan_count: int = 0
     papers_found: int = 0
     papers_ingested: int = 0
     total_citations: int = 0

@@ -15,11 +15,19 @@ import csv
 import json
 import os
 import statistics
+import tempfile
 import time
 from pathlib import Path
 
-from ajisai.agent.evidence import EvidencePipelineResult, apply_retrieval_prior_guard
+from ajisai.agent.evidence import (
+    EvidencePipelineConfig,
+    EvidencePipelineResult,
+    apply_retrieval_prior_guard,
+    retrieve_and_extract_evidence,
+)
 from ajisai.ingestion.parser import build_source_anchors, parse_text
+from ajisai.memory.local_index import LocalIndexStore
+from ajisai.models.domain import Project
 from ajisai.providers.base import ChatMessage
 from eval.datasets.qasper import QasperCase, load_qasper_cases
 from eval.metrics import best_token_f1, evidence_ranking_scores, evidence_recall_at_k
@@ -45,11 +53,11 @@ def _build_anchors(case: QasperCase) -> dict:
 
 async def _evaluate_all() -> None:
     bidir_dir = Path("eval/results/bidir50")
-    b7_dir = Path("eval/results/batch7/qasper50")
-    b7_csv_path = Path("eval/results/batch7/qasper50_b7.csv")
-    out_dir = Path("eval/results/batch8/qasper50_guard")
+    b7_dir = Path("eval/results/batch7/structured/qasper50")
+    b7_csv_path = Path("eval/results/batch7/structured/qasper50_b7.csv")
+    out_dir = Path("eval/results/batch8/structured/qasper50_guard")
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = Path("eval/results/batch8/qasper50_b8_guard.csv")
+    csv_path = Path("eval/results/batch8/structured/qasper50_b8_guard.csv")
 
     b7_rows_by_n: dict[int, dict[str, str]] = {}
     with b7_csv_path.open("r", encoding="utf-8") as f:
@@ -67,7 +75,6 @@ async def _evaluate_all() -> None:
     )
 
     async def one(n: int, case: QasperCase) -> dict:
-        core = json.loads((bidir_dir / "data" / f"{n:02}_core.json").read_text(encoding="utf-8"))
         r_b6 = json.loads((bidir_dir / "replan" / f"{n:02}.json").read_text(encoding="utf-8"))
         ans_cache = json.loads((bidir_dir / "data" / f"{n:02}_answers.json").read_text(encoding="utf-8"))
         b7_cache_path = b7_dir / f"{n:02}.json"
@@ -81,7 +88,9 @@ async def _evaluate_all() -> None:
 
         first_ids: list[str] = list(r_b6["stages"]["round1_top"])
         base_ids: list[str] = list(r_b6["stages"]["final"])
-        rrf_ids: list[str] = list(core["rrf"])
+        if r_b6["case"] != case.case_id or b7_row["case"] != case.case_id:
+            raise ValueError(f"Stale input for case {n}")
+        rrf_ids: list[str] = list(r_b6["stages"]["initial_pool"])
         accepted_flag = bool(b7_cache.get("decision", {}).get("accept", False)) if r_b6["replan"] else False
 
         b7_ids = base_ids if (r_b6["replan"] and accepted_flag) else first_ids
@@ -93,7 +102,26 @@ async def _evaluate_all() -> None:
                 top_k=top_k,
             )
         ][:top_k]
-        b8_ids = base_ids if (r_b6["replan"] and accepted_flag) else guarded_r1
+        b8_ids = b7_ids
+        if guarded_r1 != first_ids:
+            async with sem:
+                with tempfile.TemporaryDirectory() as tmp:
+                    store = LocalIndexStore(Path(tmp) / "replay.db")
+                    await store.init()
+                    await store.create_project(Project(project_id="q",scope_id="q",title="Replay"))
+                    await store.upsert_anchors(list(anchors.values()))
+                    replay = await retrieve_and_extract_evidence(
+                        query=case.question, project_id="q", local_index=store, llm=llm,
+                        context_title=case.paper_title,
+                        config=EvidencePipelineConfig(
+                            top_k=top_k, pool_k=10, rerank=True, evidence_replan=True,
+                            retrieval_prior_guard=True, decision_temperature=0.0,
+                        ),
+                        initial_pool=[anchors[i] for i in rrf_ids],
+                        planner_queries=r_b6["queries"]["initial"][1:],
+                        initial_ranking=first_ids,
+                    )
+                    b8_ids = [a.source_id for a in replay.anchors]
         changed = b8_ids != b7_ids
 
         out_file = out_dir / f"{n:02}.json"

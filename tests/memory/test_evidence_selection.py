@@ -151,6 +151,18 @@ async def test_large_library_preserves_memory_draft_and_translated_hit(tmp_path)
         translated.source_id,
     }
 
+    # A targeted lexical hit must not undo the preceding evidence audit.
+    filtered = await comparison_evidence(
+        store,
+        "p",
+        [papers[-1]],
+        "doc24: Xenon?",
+        [memory, translated],
+        excluded_ids=frozenset([translated.source_id]),
+    )
+    assert memory.source_id in {a.source_id for a in filtered}
+    assert translated.source_id not in {a.source_id for a in filtered}
+
 
 async def test_empty_papers_preserves_upstream_candidates(tmp_path) -> None:
     from ajisai.memory.local_index import LocalIndexStore

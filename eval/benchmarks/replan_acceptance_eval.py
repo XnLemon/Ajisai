@@ -47,9 +47,9 @@ def _build_anchors(case: QasperCase) -> dict:
 
 async def _evaluate_all() -> None:
     bidir_dir = Path("eval/results/bidir50")
-    out_dir = Path("eval/results/batch7/qasper50")
+    out_dir = Path("eval/results/batch7/structured/qasper50")
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = Path("eval/results/batch7/qasper50_b7.csv")
+    csv_path = Path("eval/results/batch7/structured/qasper50_b7.csv")
 
     cases, _ = load_qasper_cases(limit=50)
     assert len(cases) == 50, f"Expected 50 cases, got {len(cases)}"

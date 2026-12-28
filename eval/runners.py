@@ -432,6 +432,7 @@ async def run_qasper_arm(
     conditional_expand: bool = False,
     evidence_replan: bool = True,
     replan_acceptance_gate: bool = True,
+    retrieval_prior_guard: bool = True,
     extract_evidence: bool | None = None,
     allow_unanswerable: bool = False,
 ) -> SynthesisOutcome:
@@ -502,6 +503,7 @@ async def run_qasper_arm(
             question,
             multi_paper=False,
             top_k=top_k,
+            retrieval_prior_guard=retrieval_prior_guard,
             explicit_extract=extract_evidence,
             pool_k_override=pool_k,
             evidence_replan=evidence_replan,

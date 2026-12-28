@@ -76,3 +76,18 @@ uv run python -m eval.run peerqa --limit 12 --arms ajisai_agent --output eval/re
 uv run --extra dev ruff check src tests eval
 uv run --extra dev pytest -q
 ```
+
+## 真实运行链路接入后的评测口径
+
+上表记录接入前的历史实验。运行时复用 Planner 查询和首次召回，执行重排、尾位保护、剩余预算内的充分性检查与重规划审计。Compare 继续按篇补检，并过滤审计拒绝的段落。研究状态中的 `ranked_source_ids` 表示补检前的共享排名，`evidence_fallback` 标识非严格模式下排名失败后使用原始召回的情况。额外的证据重规划单独计入 `metrics.evidence_replan_count`。
+
+桌面默认勾选全部输出，按单独选择 Compare 或实际论文数判断多篇场景。上一条已完成任务可以作为规划背景，首轮单篇评估和生成仅在本地召回。记忆写入和项目 scope 初始化仍然保留。API 省略提取开关时使用策略默认值，显式开关优先。
+
+新版审计要求提交实际新增锚点 ID，并保留模型的否决。使用已有 bidir50 首轮缓存，按顺序运行以下两条命令。结果分别写入 batch7 和 batch8 的 structured 子目录，避免混用旧审计。尾位改变时会重新执行充分性判断及后续决策。历史结果不能直接视为新链路分数。
+
+```sh
+python -m eval.benchmarks.replan_acceptance_eval
+python -m eval.benchmarks.adaptive_policy_eval
+```
+
+QASPER 和 PeerQA 可分别组合 `--tail-guard` 或 `--no-tail-guard` 与 `--extract-evidence` 或 `--no-extraction`。对比单个开关时应固定另一个开关和样本，分开保存报告。以上真实评测会调用模型。

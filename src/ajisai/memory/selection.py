@@ -102,10 +102,12 @@ async def comparison_evidence(
     memory_ids: frozenset[str] = frozenset(),
     explicit_scope: bool = True,
     search_queries: list[str] | None = None,
+    excluded_ids: frozenset[str] = frozenset(),
 ) -> list[SourceAnchor]:
     """Protect upstream recall and fill each paper's evidence gaps before truncation."""
     if max_anchors <= 0:
         return []
+    candidates = [a for a in candidates if a.source_id not in excluded_ids]
     if not papers:
         return candidates[:max_anchors]
     draft = [a for a in candidates if a.kind == "draft"][:1]
@@ -213,9 +215,11 @@ async def comparison_evidence(
             ranked = _unique([*ranked, *_dimensions([*upstream, *hits]), *upstream, *hits])
         else:
             ranked = _unique([*ranked, *upstream])
+        ranked = [a for a in ranked if a.source_id not in excluded_ids]
         if not ranked:
-            ranked = await store.search_anchors_fts(
-                project_id, "", kind="paper", doc_ids=[pid], limit=1, fallback=True
+            fallback = await store.search_anchors_fts(
+                project_id, "", kind="paper", doc_ids=[pid], limit=1 + len(excluded_ids), fallback=True
             )
+            ranked = [a for a in fallback if a.source_id not in excluded_ids][:1]
         queues.append(ranked)
     return draft + select_evidence(_interleave(queues), max_anchors=budget, required_doc_ids=docs)

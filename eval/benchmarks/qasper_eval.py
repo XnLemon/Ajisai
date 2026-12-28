@@ -30,6 +30,7 @@ async def run_qasper_benchmark(
     pool_k: int | None = None,
     conditional_expand: bool = False,
     evidence_replan: bool = True,
+    retrieval_prior_guard: bool = True,
     extract_evidence: bool | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> SuiteReport:
@@ -59,6 +60,7 @@ async def run_qasper_benchmark(
                         pool_k=pool_k,
                         conditional_expand=conditional_expand,
                         evidence_replan=evidence_replan,
+                        retrieval_prior_guard=retrieval_prior_guard,
                         extract_evidence=extract_evidence,
                     )
                     rec_scores = evidence_recall_at_k(
@@ -159,7 +161,7 @@ async def run_qasper_benchmark(
         metadata={
             "answer_f1": "answer body excluding inline citation markers (v2)",
             "pool_k": pool_k if pool_k is not None else max(10, top_k * 2),
-            "retrieval_prior_guard": True,
+            "retrieval_prior_guard": retrieval_prior_guard and not conditional_expand,
             "conditional_expand": conditional_expand,
             "evidence_replan": evidence_replan,
             "extract_evidence": extract_evidence if extract_evidence is not None else False,

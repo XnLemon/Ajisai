@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_pdf, parse_text
 from ajisai.memory.local_index import LocalIndexStore
-from ajisai.memory.powercontext_bridge import PowerContextBridge
+from ajisai.memory.powercontext_bridge import MemoryRecallBundle, PowerContextBridge
 from ajisai.models.domain import PaperRecord
 from ajisai.prompts.tools import (
     EXTRACT_PAPER_SYSTEM_PROMPT,
@@ -52,6 +52,7 @@ class ToolContext:
     llm: LLMProvider | None = None
     draft_id: str | None = None
     http_client: httpx.AsyncClient | None = None
+    local_recall_only: bool = False
 
 
 class ControlledTool(ABC):
@@ -296,14 +297,17 @@ class RecallMemoryTool(ControlledTool):
         kind = kwargs.get("kind")
         doc_ids = kwargs.get("doc_ids")
 
-        bundle = await ctx.memory_bridge.recall(
-            ctx.project_id,
-            ctx.scope_id,
-            query,
-            limit=limit,
-            kind=kind,
-            doc_ids=doc_ids,
-        )
+        if ctx.local_recall_only:
+            anchors = await ctx.local_index.search_anchors_fts(
+                ctx.project_id, query, limit=limit, kind=kind, doc_ids=doc_ids
+            )
+            bundle = MemoryRecallBundle(
+                query=query, scope_id=ctx.scope_id, backend="local_fallback", anchors=anchors
+            )
+        else:
+            bundle = await ctx.memory_bridge.recall(
+                ctx.project_id, ctx.scope_id, query, limit=limit, kind=kind, doc_ids=doc_ids
+            )
         return {
             "query": query,
             "backend": bundle.backend,

@@ -99,6 +99,7 @@ class _GateLLM:
             if self.accept and added_sids:
                 return schema.model_validate(
                     {
+                        "added_source_ids": added_sids[:1],
                         "new_support": f"{added_sids[0]} directly answers.",
                         "lost_support": "none",
                         "accept": True,
@@ -128,7 +129,11 @@ async def _seed_multi_section_paper(tmp_path: Path):
         "## Experiments\nOur model achieves 94.2 F1 using manual labeling on the test split.\n"
     )
     anchors = build_source_anchors(
-        parsed, project_id=proj.project_id, scope_id=proj.scope_id, kind="paper", doc_id="arxiv:2502.1"
+        parsed,
+        project_id=proj.project_id,
+        scope_id=proj.scope_id,
+        kind="paper",
+        doc_id="arxiv:2502.1",
     )
     await store.upsert_anchors(anchors)
     return store, proj, anchors
@@ -162,10 +167,14 @@ async def test_replan_gate_rejects_and_preserves_round1_accepted_anchors(tmp_pat
     assert any(r.status == "rejected" for r in res.evidence_records)
 
 
-async def test_replan_gate_accepts_and_promotes_new_direct_evidence_to_rank1(tmp_path: Path) -> None:
+async def test_replan_gate_accepts_and_promotes_new_direct_evidence_to_rank1(
+    tmp_path: Path,
+) -> None:
     store, proj, anchors = await _seed_multi_section_paper(tmp_path)
     target = next(a for a in anchors if "undergraduate annotators" in a.text)
-    llm = _GateLLM(accept=True, promote_new_first=True, replan_query="undergraduate manual labeling")
+    llm = _GateLLM(
+        accept=True, promote_new_first=True, replan_query="undergraduate manual labeling"
+    )
     res = await retrieve_and_extract_evidence(
         query="overview benchmarks",
         project_id=proj.project_id,
@@ -184,9 +193,9 @@ async def test_replan_gate_accepts_and_promotes_new_direct_evidence_to_rank1(tmp
     assert res.replan_accepted is True
     assert llm.gate_calls == 1
     assert res.anchors[0].source_id != res.round1_anchors[0].source_id
-    assert any(a.source_id == target.source_id for a in res.anchors) or res.anchors[0].source_id in {
-        r.source_id for r in res.evidence_records if r.status == "accepted"
-    }
+    assert any(a.source_id == target.source_id for a in res.anchors) or res.anchors[
+        0
+    ].source_id in {r.source_id for r in res.evidence_records if r.status == "accepted"}
 
 
 async def test_replan_gate_short_circuits_when_pool2_has_no_unseen_passages(tmp_path: Path) -> None:
@@ -200,7 +209,11 @@ async def test_replan_gate_short_circuits_when_pool2_has_no_unseen_passages(tmp_
         "## Method\nOverview intro of core method details.\n"
     )
     anchors = build_source_anchors(
-        parsed, project_id=proj.project_id, scope_id=proj.scope_id, kind="paper", doc_id="arxiv:2502.2"
+        parsed,
+        project_id=proj.project_id,
+        scope_id=proj.scope_id,
+        kind="paper",
+        doc_id="arxiv:2502.2",
     )
     await store.upsert_anchors(anchors)
     llm = _GateLLM(accept=True, replan_query="overview intro")
@@ -225,18 +238,20 @@ async def test_replan_gate_short_circuits_when_pool2_has_no_unseen_passages(tmp_
     assert [a.source_id for a in res.anchors] == [a.source_id for a in res.round1_anchors]
 
 
-async def test_audit_replan_normalizes_contradictions_and_skips_identical_sets(tmp_path: Path) -> None:
-    # 1. Normalization reconciles self-contradictory booleans
-    assert _normalize_audit_decision(
+async def test_audit_replan_normalizes_contradictions_and_skips_identical_sets(
+    tmp_path: Path,
+) -> None:
+    for answer in (
+        ReplanAuditDecision(new_support="No additional direct evidence.", accept=False),
+        ReplanAuditDecision(new_support="New fact", added_source_ids=["wrong"], accept=True),
         ReplanAuditDecision(
-            new_support="Passage c0029 names undergraduate annotators.",
-            lost_support="none",
-            accept=False,
-        )
-    ).accept is True
-    assert _normalize_audit_decision(
-        ReplanAuditDecision(new_support="none", lost_support="none", accept=True)
-    ).accept is False
+            new_support="New fact",
+            added_source_ids=["added"],
+            dropped_source_ids=["lost"],
+            accept=True,
+        ),
+    ):
+        assert not _normalize_audit_decision(answer, {"added"}).accept
 
     # 2. Identical passage set short-circuits with 0 LLM calls
     store, _, anchors = await _seed_multi_section_paper(tmp_path)
@@ -246,7 +261,9 @@ async def test_audit_replan_normalizes_contradictions_and_skips_identical_sets(t
     assert llm.gate_calls == 0
 
 
-async def test_orchestrator_tracks_research_state_and_stops_on_zero_marginal_gain(tmp_path: Path) -> None:
+async def test_orchestrator_tracks_research_state_and_stops_on_zero_marginal_gain(
+    tmp_path: Path,
+) -> None:
     settings = Settings(
         data_dir=tmp_path / "data",
         db_path=tmp_path / "data" / "ajisai.db",
@@ -259,16 +276,24 @@ async def test_orchestrator_tracks_research_state_and_stops_on_zero_marginal_gai
     await store.create_project(proj)
 
     parsed = parse_markdown("# Seed Paper\n\n## Method\nCore method details.")
-    seed_paper = PaperRecord(paper_id="arxiv:2500.0001", title="Seed Paper", year=2025, ingested=True)
+    seed_paper = PaperRecord(
+        paper_id="arxiv:2500.0001", title="Seed Paper", year=2025, ingested=True
+    )
     await store.upsert_paper(proj.project_id, seed_paper)
     anchors = build_source_anchors(
-        parsed, project_id=proj.project_id, scope_id=proj.scope_id, kind="paper", doc_id=seed_paper.paper_id
+        parsed,
+        project_id=proj.project_id,
+        scope_id=proj.scope_id,
+        kind="paper",
+        doc_id=seed_paper.paper_id,
     )
     await store.upsert_anchors(anchors)
     await store.mark_paper_ingested(proj.project_id, seed_paper.paper_id, anchor_count=len(anchors))
 
     class _NoGainSearch(AcademicSearchAggregator):
-        async def search(self, query: str, *, max_results: int = 8, providers: list[str] | None = None):
+        async def search(
+            self, query: str, *, max_results: int = 8, providers: list[str] | None = None
+        ):
             return [seed_paper], []
 
     class _AlwaysGapLLM:
@@ -283,7 +308,11 @@ async def test_orchestrator_tracks_research_state_and_stops_on_zero_marginal_gai
                 return schema.model_validate(
                     {
                         "objective": "Investigate method details",
-                        "subtasks": [SubTask(subtask_id="a1", goal="Method overview", queries=["method"]).model_dump()],
+                        "subtasks": [
+                            SubTask(
+                                subtask_id="a1", goal="Method overview", queries=["method"]
+                            ).model_dump()
+                        ],
                         "search_queries": ["method overview"],
                     }
                 )

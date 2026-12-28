@@ -100,6 +100,7 @@ class OfflineEvalLLM:
             added_sids = list(dict.fromkeys(_SOURCE_ID_RE.findall(added_text)))
             return schema.model_validate(
                 {
+                    "added_source_ids": added_sids[:1],
                     "new_support": f"{added_sids[0]} adds direct quantitative support." if added_sids else "none",
                     "lost_support": "none",
                     "accept": bool(added_sids),

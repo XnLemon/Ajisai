@@ -172,6 +172,7 @@ def qasper(
         False, "--conditional-expand", help="Check FTS evidence before expanding the query."
     ),
     no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
+    retrieval_prior_guard: bool = typer.Option(True, "--tail-guard/--no-tail-guard"),
     extract_evidence: bool | None = typer.Option(
         None,
         "--extract-evidence/--no-extraction",
@@ -195,6 +196,7 @@ def qasper(
             cases=cases,
             conditional_expand=conditional_expand,
             evidence_replan=not no_replan,
+            retrieval_prior_guard=retrieval_prior_guard,
             extract_evidence=extract_evidence,
             dataset_source=source,
             arms=selected_arms,
@@ -212,6 +214,7 @@ def peerqa(
         False, "--conditional-expand", help="Check FTS evidence before expanding the query."
     ),
     no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
+    retrieval_prior_guard: bool = typer.Option(True, "--tail-guard/--no-tail-guard"),
     extract_evidence: bool | None = typer.Option(
         None,
         "--extract-evidence/--no-extraction",
@@ -247,6 +250,7 @@ def peerqa(
             base_settings=settings,
             conditional_expand=conditional_expand,
             evidence_replan=not no_replan,
+            retrieval_prior_guard=retrieval_prior_guard,
             extract_evidence=extract_evidence,
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )

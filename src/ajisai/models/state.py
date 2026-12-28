@@ -81,6 +81,9 @@ class ResearchState(BaseModel):
     memory_policy: MemoryPolicy | None = None
     retrieval_policy: RetrievalPolicy | None = None
     stop_reason: str = ""
+    ranked_source_ids: list[str] = Field(default_factory=list)
+    evidence_replan_accepted: bool | None = None
+    evidence_fallback: bool = False
 
     @classmethod
     def from_plan(cls, plan: Any) -> ResearchState:
@@ -210,6 +213,27 @@ class ResearchState(BaseModel):
         self.promote_accepted(r1_unique, round_idx=round_idx, support_type="direct")
         return r1_unique
 
+    def record_evidence_selection(
+        self, ranked: list[str], records: list[EvidenceRecord], accepted: bool | None
+    ) -> None:
+        """Merge the final selection without attributing rejected passages to subtasks."""
+        self.ranked_source_ids = ranked
+        self.evidence_replan_accepted = accepted
+        existing = self._evidence_map()
+        for record in records:
+            prior = existing.get(record.source_id)
+            if prior is None:
+                self.evidence.append(record)
+            elif record.status != "candidate":
+                prior.status = record.status
+                prior.support_type = record.support_type
+        rejected = {r.source_id for r in records if r.status == "rejected"}
+        for aspect in self.aspects:
+            if rejected.intersection(aspect.evidence_ids):
+                aspect.evidence_ids = [sid for sid in aspect.evidence_ids if sid not in rejected]
+                aspect.status = "partial" if aspect.evidence_ids else "pending"
+                aspect.missing_information = [aspect.question]
+
     def record_evaluation_round(
         self,
         *,
@@ -222,6 +246,7 @@ class ResearchState(BaseModel):
         missing_aspects: list[str],
         conflicts_detected: list[str],
         accepted_evidence_ids: list[str] | None = None,
+        aspect_sources: dict[str, list[str]] | None = None,
         replan_accepted: bool | None = None,
     ) -> RoundMetrics:
         """Update unresolved gaps, aspect states, and append auditable RoundMetrics."""
@@ -231,19 +256,17 @@ class ResearchState(BaseModel):
         prev_coverage = sum(rm.coverage_gain for rm in self.round_metrics)
         coverage_gain = round(coverage_score - prev_coverage, 4)
 
-        ev_ids = list(dict.fromkeys(s for s in (accepted_evidence_ids or []) if s))
+        allowed = set(accepted_evidence_ids or [])
         for aspect in self.aspects:
-            if status == "sufficient":
-                aspect.status = "supported"
+            ids = (aspect_sources or {}).get(aspect.aspect_id, [])
+            verified = [sid for sid in ids if sid in allowed]
+            if verified:
+                aspect.evidence_ids = list(dict.fromkeys([*aspect.evidence_ids, *verified]))
+                aspect.status = "supported" if status == "sufficient" else "partial"
                 aspect.missing_information = []
-            elif status == "conflicting_evidence":
-                aspect.status = "conflicting"
-                aspect.missing_information = list(self.contradictions)
-            elif ev_ids:
-                aspect.status = "partial"
-                aspect.missing_information = list(self.unresolved_questions)
-            if ev_ids:
-                aspect.evidence_ids = ev_ids
+            elif not aspect.evidence_ids:
+                aspect.status = "pending"
+                aspect.missing_information = [aspect.question]
 
         rm = RoundMetrics(
             round_index=round_index,
