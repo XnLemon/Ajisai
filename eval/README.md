@@ -17,7 +17,7 @@
 | **`citeme`** | 给论文草稿补全精准引用（`augment`） | [`bethgelab/CiteME`](https://huggingface.co/datasets/bethgelab/CiteME)（本地 CSV / `HF_TOKEN` / `--sample`） | `Recall@1/@3/@5`、`MRR`、工具准确率、`Replan` 补救率 |
 | **`qasper`** | CS 论文全文精读与原文证据定位 | [`allenai/qasper` v0.3 dev](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz)（自动下载缓存 / `--sample`） | 证据 `Recall@1/@3/@5`、章节归因准确率、`Answer F1`、可追溯率 |
 | **`scholarqa`** | 端到端多文献调研综合与引用归因 | [`AkariAsai/ScholarQABench` CS](https://github.com/AkariAsai/ScholarQABench)（自动下载缓存 / `--sample`） | 任务完成率、工具准确率、锚点核验率、**ALCE Citation Precision / Recall** |
-| **`ablation`** | 五阶控制变量消融实验（同模型 / 同章节锚点 / 同生成核） | `allenai/qasper` v0.3 dev / `--sample` | `Single Query → +Multi-Query RRF → +Rerank → +Replan → +Memory` 各阶 `Recall@1/@5` 与正文 `Answer F1` |
+| **`ablation`** | 五阶控制变量消融实验（同模型 / 同章节锚点 / 同生成核） | `allenai/qasper` v0.3 dev / `--sample` | `Single Query → +Multi-Query RRF → +Rerank → +Replan → +Extraction` 各阶 `Recall@1/@3/@5` 与正文 `Answer F1` |
 
 ## 3. 快速运行
 
@@ -49,11 +49,25 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 - `section_attribution` 衡量前五个检索片段的章节命中。扁平组没有章节元数据或结构化引用 ID，当前图中这两项的零值表示系统未提供这些能力。工具指标统计成功执行比例，不能据此判断模型选择是否正确。
 - ScholarQA 的 ALCE 风格评估使用同一模型默认担任评判，按报告和候选片段集合判断支持度，未逐条强制绑定主张与引用。没有原文锚点时无法据此比较归因质量。
 
-## 5. 阶段评测记录（2026-12-28）
+## 5. 最新评测结果（2026-12-28）
 
-以下结果均基于 **`gpt-6-luna` + 独立运行 `powercontext==1.6.4`（`http://127.0.0.1:8000`）** 实测产出，完整运行 JSON 保存在本地 `eval/results/post_batch4/`（不入库）。
+以下结果均基于 **`gpt-6-luna` + 独立运行 `powercontext==1.6.4`（`http://127.0.0.1:8000`）** 实测产出，完整运行 JSON 保存在本地 `eval/results/`（不入库）。
 
-### 5.1 CiteME 论文补引检索（`builtin-sample`, n=5）
+### 5.1 QASPER 50 题重规划对照（`qasper:v0.3-dev`, n=50）
+
+![QASPER 50 题证据召回曲线](../docs/assets/benchmarks/qasper-replan-50-curve.svg)
+
+![QASPER 50 题核心指标对照](../docs/assets/benchmarks/qasper-replan-50-summary.svg)
+
+| 路径 | Recall@1 | Recall@3 | Recall@5 | Hit@1 | MRR@5 | 正文 F1 | 触发题数 | 模型调用/题 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| B4 原版 | 36.97% | 57.85% | 73.07% | 58% | 0.685 | 22.30% | 40 | 3.0 |
+| Core 关闭重规划 | 40.83% | 66.23% | 75.06% | 62% | 0.721 | 26.17% | 0 | 3.0 |
+| **Core 开启重规划** | **42.83%** | **71.23%** | **81.06%** | **64%** | **0.756** | **26.91%** | 10 | 4.2 |
+
+固定 Core 首轮查询与排序，10/50 题触发重规划，带来 **R@5 +6.00pp**、**MRR@5 +0.035** 与 **正文 F1 +0.74pp** 提升。[逐题数据与评测明细](../docs/benchmarks/qasper-replan-50.md)
+
+### 5.2 CiteME 论文补引检索（`builtin-sample`, n=5）
 
 ![CiteME Recall@K](../docs/assets/benchmarks/citeme-recall-curve.svg)
 
@@ -63,37 +77,33 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 | Fixed Pipeline | 80.0% | 80.0% | 80.0% | 0.80 | 0.0% | 4.1s |
 | **Ajisai Agent** | **80.0%** | **100.0%** | **100.0%** | **0.90** | **20.0%** | **15.5s** |
 
-> 此前纯关键词改写重规划仍未命中的 `ReAct`（`citeme_sample_01`），引入 OpenAlex `referenced_works` 引文回溯后直接从后续论文跳回原文并排到 **#1**（`MRR=1.0`）。
+> OpenAlex `referenced_works` 引文回溯将 `ReAct`（`citeme_sample_01`）从后续论文跳回原文并排到 **#1**（`MRR=1.0`）。
 
-### 5.2 QASPER 全文精读与证据定位（`qasper:v0.3-dev`, n=6）
+### 5.3 QASPER 全文精读三组对照（`qasper:v0.3-dev`, n=6）
 
 ![QASPER Recall@K](../docs/assets/benchmarks/qasper-recall-curve.svg)
 
-| 系统 | Recall@1 | Recall@3 | Recall@5 | 章节归因 | 正文 F1 | 平均重规划 | Replan 补救率 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Naive RAG（扁平切块） | 12.5% | 25.0% | 66.7% | 0.0% | 25.7% | 0.00 | 0.0% |
-| Fixed Pipeline | 20.8% | 54.2% | 62.5% | **100.0%** | 31.8% | 0.00 | 0.0% |
-| **Ajisai Agent** | **70.8%** | **91.7%** | **91.7%** | **100.0%** | **32.1%** | **0.67**（2/6 早停） | **33.3%** |
+| 系统 | Recall@1 | Recall@3 | Recall@5 | 章节归因 | 正文 F1 | 可追溯率 | Replan 补救率 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG（扁平切块） | 12.5% | 25.0% | 66.7% | 0.0% | 25.4% | 0.0% | 0.0% | 2.5s |
+| Fixed Pipeline | 20.8% | 54.2% | 62.5% | **100.0%** | 34.5% | **100.0%** | 0.0% | 5.7s |
+| **Ajisai Agent** | **37.5%** | **91.7%** | **91.7%** | **100.0%** | **38.5%** | **100.0%** | **16.7%** | 36.4s |
 
-### 5.3 五阶控制变量消融实验（`qasper:v0.3-dev`, n=6）
+### 5.4 五阶严格累加消融实验（`qasper:v0.3-dev`, n=6）
 
-固定同一模型、同一章节锚点切分与同一结构化生成核，逐阶叠加验证模块贡献：
+固定同一模型、同一章节锚点切分与同一结构化生成核，`+Extraction` 复用 `+Replan` 同题检索锚点，逐阶验证模块贡献：
 
 ![Ajisai 五阶消融曲线](../docs/assets/benchmarks/ablation-progression.svg)
 
 | 消融阶段 | Recall@1 | Recall@3 | Recall@5 | 正文 F1 | 可追溯率 | 平均耗时 |
 |---|---:|---:|---:|---:|---:|---:|
-| `Single Query` | 20.8% | 54.2% | 62.5% | 33.4% | 83.3% | 5.6s |
-| **`+Multi-Query RRF`** | **45.8%** | **62.5%** | 62.5% | 33.9% | **100.0%** | 8.3s |
-| **`+Rerank`** | **45.8%** | **75.0%** | **75.0%** | **35.5%** | 83.3% | 13.3s |
-| `+Replan` *(avg 0.67, recovery 16.7%)* | 29.2% | 66.7% | **75.0%** | 30.2% | **100.0%** | 15.9s |
-| `+Memory` *(6/6 真实 `powercontext`)* | 20.8% | 66.7% | 66.7% | 26.8% | 83.3% | 15.4s |
+| `Single Query` | 20.8% | 54.2% | 62.5% | 36.4% | 100.0% | 5.4s |
+| `+Multi-Query RRF` | 45.8% | 62.5% | 66.7% | 35.0% | 100.0% | 6.8s |
+| `+Rerank` | 54.2% | 70.8% | 75.0% | 42.2% | 100.0% | 13.4s |
+| `+Replan` *(recovery 16.7%)* | 54.2% | **91.7%** | **91.7%** | 42.7% | 100.0% | 14.9s |
+| **`+Extraction`** *(复用锚点)* | **54.2%** | **91.7%** | **91.7%** | **42.9%** | **100.0%** | 21.0s |
 
-> **诊断结论**：`+Multi-Query RRF` 与 `+Rerank` 带来最稳定、单调的检索与 F1 收益；在**单篇、无状态** QA 上，`+Replan` 收益趋平，而 `+Memory` 的 `prepared_context`/纸卡摘要反而会稀释短答 F1。PowerContext 的作用域记忆价值应在**多文献、跨会话研究项目**中单独开展专项对照验证。
-
-### 5.4 ScholarQA-CS + ALCE 端到端综合（n=2, `max_papers=3`, 0 外部检索警告）
-
-接入 `AJISAI_OPENALEX_API_KEY` 与 `arxiv_timeout_seconds=12.0` 后干净重跑（`--no-cache`，全程 0 次 OpenAlex 429 与 arXiv 超时）：
+### 5.5 ScholarQA-CS + ALCE 端到端综合（n=2, `max_papers=3`, 0 外部检索警告）
 
 ![ScholarQA-CS + ALCE 对比](../docs/assets/benchmarks/scholarqa-alce-summary.svg)
 
@@ -101,8 +111,6 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 |---|---:|---:|---:|---:|---:|
 | Fixed Pipeline | 100.0% | 71.4% | 68.8% | 5.0 | 44.5s |
 | **Ajisai Agent** | **100.0%** | **75.0%** | **75.0%** | **8.5** | **98.2s** |
-
-> 相比早期 arXiv 长超时版本（`243.0s`），端到端平均耗时下降 **60%**。局限说明：当前样本量较小（`n=2`），ALCE 为同模型评判，且 `naive_rag` 因 arXiv-only 长句检索易触发限流而未纳入对比；正式论文实验需扩充至 `n=15–30` 并引入跨模型评委。
 
 ### QASPER 排序诊断
 
