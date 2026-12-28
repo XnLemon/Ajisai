@@ -29,7 +29,13 @@ from eval.runners import (
     _QueryProposal,
     _ReplanQueries,
 )
-from eval.schemas import ALCEClaimCheck, ALCEJudgeOutput
+from eval.schemas import (
+    ALCEClaimCheck,
+    ALCEJudgeOutput,
+    ReferenceAlignmentOutput,
+    RubricCriterionCheck,
+    RubricJudgeOutput,
+)
 
 T = TypeVar("T", bound=BaseModel)
 _SOURCE_ID_RE = re.compile(r"ajisai:(?:paper|draft):[a-zA-Z0-9_]+:p\d+:c\d{4}:[a-f0-9]{8}")
@@ -113,6 +119,15 @@ class OfflineEvalLLM:
             )
 
         if schema is _GroundedAnswer:
+            # Return abstention when question asks about WMT14 BLEU absent from summarization paper
+            if "wmt14" in joined.lower() or "bleu" in joined.lower():
+                return schema.model_validate(
+                    {
+                        "answer": "The paper does not report a WMT14 BLEU score.",
+                        "citation_ids": [],
+                        "unanswerable": True,
+                    }
+                )
             return schema.model_validate(
                 {
                     "answer": (
@@ -120,6 +135,7 @@ class OfflineEvalLLM:
                         f"and lowers fabricated citations to 0.0% [cite:{first_sid}]."
                     ),
                     "citation_ids": [first_sid] if first_sid else [],
+                    "unanswerable": False,
                 }
             )
 
@@ -178,6 +194,34 @@ class OfflineEvalLLM:
                             supported_by_anchors=has_grounded,
                         ).model_dump()
                     ]
+                }
+            )
+
+        if schema is RubricJudgeOutput:
+            # Count numbered criteria lines under "Criteria:"
+            after = joined.split("Criteria:\n", 1)[-1]
+            count = sum(1 for ln in after.splitlines() if re.match(r"^\d+\.\s", ln.strip()))
+            return schema.model_validate(
+                {
+                    "checks": [
+                        RubricCriterionCheck(
+                            criterion=f"criterion_{i}",
+                            covered=True,
+                            score=1.0 if i == 1 else 0.5,
+                            reason="Verified offline.",
+                        ).model_dump()
+                        for i in range(1, max(1, count) + 1)
+                    ]
+                }
+            )
+
+        if schema is ReferenceAlignmentOutput:
+            return schema.model_validate(
+                {
+                    "coverage": 0.9,
+                    "factual_consistency": 0.8,
+                    "citation_support": 0.7,
+                    "reason": "Well aligned.",
                 }
             )
 
@@ -607,3 +651,169 @@ async def test_eval_search_cache_skips_degraded_responses_and_audits_warnings(
         search=cached,
     )
     assert report.metadata["provider_warnings"] == {"openalex": 1}
+
+
+async def test_peerqa_suite_answerable_unanswerable_and_charts(tmp_path: Path) -> None:
+    import json
+
+    from eval.benchmarks.peerqa_eval import run_peerqa_benchmark
+    from eval.datasets.peerqa import load_peerqa_cases
+
+    # 1. Verify GROBID pidx/sidx/last_heading reconstruction from local qa.jsonl + papers.jsonl
+    papers_rows = [
+        {"paper_id": "p1", "idx": 0, "pidx": 0, "sidx": 0, "type": "title", "content": "Peer Review QA Study", "last_heading": ""},
+        {"paper_id": "p1", "idx": 1, "pidx": 1, "sidx": 0, "type": "heading", "content": "Experiments", "last_heading": "Experiments"},
+        {"paper_id": "p1", "idx": 2, "pidx": 1, "sidx": 0, "type": "sentence", "content": "Section prepending raises Recall@5 from 0.61 to 0.74.", "last_heading": "Experiments"},
+        {"paper_id": "p1", "idx": 3, "pidx": 1, "sidx": 1, "type": "sentence", "content": "Average paper length is 12k tokens.", "last_heading": "Experiments"},
+    ]
+    qa_rows = [
+        {
+            "paper_id": "p1",
+            "question_id": "q_ans",
+            "question": "How much does section prepending improve Recall@5?",
+            "answerable": True,
+            "answer_free_form": "From 0.61 to 0.74.",
+            "answer_evidence_sent": ["Section prepending raises Recall@5 from 0.61 to 0.74."],
+        },
+        {
+            "paper_id": "p1",
+            "question_id": "q_unans",
+            "question": "What is the WMT14 BLEU score?",
+            "answerable": False,
+            "answer_free_form": "",
+            "answer_evidence_sent": [],
+        },
+    ]
+    qa_file = tmp_path / "qa.jsonl"
+    papers_file = tmp_path / "papers.jsonl"
+    qa_file.write_text("\n".join(json.dumps(r) for r in qa_rows), encoding="utf-8")
+    papers_file.write_text("\n".join(json.dumps(r) for r in papers_rows), encoding="utf-8")
+
+    local_cases, src = load_peerqa_cases(dataset_path=qa_file, papers_path=papers_file, limit=5)
+    assert src.startswith("peerqa:local:")
+    assert len(local_cases) == 2
+    ans_case = next(c for c in local_cases if c.answerable)
+    assert ans_case.paper_title == "Peer Review QA Study"
+    assert ans_case.sections[0][0] == "Experiments"
+    assert "0.61 to 0.74" in ans_case.sections[0][1][0]
+    assert ans_case.gold_sections == ["Experiments"]
+
+    # 2. Run benchmark over built-in sample (2 answerable + 1 unanswerable)
+    settings = Settings(data_dir=tmp_path / ".ajisai", powercontext_fail_open=True)
+    sample_cases, sample_src = load_peerqa_cases(use_sample=True, limit=3)
+    report = await run_peerqa_benchmark(
+        cases=sample_cases,
+        dataset_source=sample_src,
+        arms=["fixed_pipeline", "ajisai_agent"],
+        llm=OfflineEvalLLM(),
+        base_settings=settings,
+    )
+    assert report.suite == "peerqa"
+    assert report.metadata["answerable_count"] == 2
+    assert report.metadata["unanswerable_count"] == 1
+
+    # Unanswerable case must NOT emit recall@5 (no artificial 1.0 inflation)
+    unans_res = next(c for c in report.cases if c.case_id == "peerqa_sample_03" and c.arm == "ajisai_agent")
+    assert "recall@5" not in unans_res.metrics
+    assert unans_res.details["predicted_unanswerable"] is True
+    assert unans_res.metrics["answerability_correct"] == 1.0
+
+    summary = report.summaries["ajisai_agent"]
+    assert summary.metrics["answerability_accuracy"] == 1.0
+    assert summary.metrics["unanswerable_f1"] == 1.0
+    assert summary.metrics["recall@5"] == 1.0
+
+    fig_dir = tmp_path / "peerqa_figs"
+    paths = render_suite_charts(report, out_dir=fig_dir, theme="light", export_png=True, dpi=144)
+    names = {p.name for p in paths}
+    assert {
+        "peerqa-recall-curve.svg",
+        "peerqa-recall-curve.png",
+        "peerqa-summary.svg",
+        "peerqa-summary.png",
+    } <= names
+
+
+async def test_scholarqa_cs_rubrics_and_multi_reference_alignment(tmp_path: Path) -> None:
+    import json
+
+    from eval.datasets.scholarqa import load_scholarqa_cases
+
+    # 1. CS rubrics JSON (test_configs_snippets.json schema)
+    cs_file = tmp_path / "test_configs_snippets.json"
+    cs_file.write_text(
+        json.dumps(
+            [
+                {
+                    "case_id": "cs_01",
+                    "initial_prompt": "Compare autonomous scientific literature review agents.",
+                    "metric_config": {
+                        "name": "rubric_corpusqa_generic",
+                        "config": {
+                            "other_properties": [
+                                {"name": "p0", "criterion": "Discuss planning.", "weight": 0.6},
+                                {"name": "p1", "criterion": "Discuss citations.", "weight": 0.4},
+                            ]
+                        },
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cs_cases, cs_src = load_scholarqa_cases(subset="cs", dataset_path=cs_file, limit=5)
+    assert cs_src.startswith("scholarqa-cs:local:")
+    assert len(cs_cases) == 1 and len(cs_cases[0].rubrics) == 2
+
+    # 2. Multi JSON (human_answers.json schema)
+    multi_file = tmp_path / "human_answers.json"
+    multi_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "m_01",
+                    "subject": "Biomedicine",
+                    "input": "How do lipid nanoparticles form a protein corona?",
+                    "output": "Serum proteins adsorb via electrostatic and hydrophobic interactions.",
+                    "ctxs": [{"title": "Protein Corona Dynamics", "text": "..."}],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    multi_cases, multi_src = load_scholarqa_cases(subset="multi", dataset_path=multi_file, limit=5)
+    assert multi_src.startswith("scholarqa-multi:local:")
+    assert len(multi_cases) == 1
+    assert multi_cases[0].subset == "multi"
+    assert multi_cases[0].subject == "Biomedicine"
+    assert multi_cases[0].reference_citations == ["Protein Corona Dynamics"]
+
+    # 3. subset="both" built-in sample + separate judge_llm
+    class _SeparateJudgeLLM(OfflineEvalLLM):
+        model_name = "separate-judge-llm"
+
+    both_cases, both_src = load_scholarqa_cases(subset="both", use_sample=True, limit=2)
+    assert both_src == "scholarqa-cs+multi:builtin-sample"
+    assert {c.subset for c in both_cases} == {"cs", "multi"}
+
+    settings = Settings(data_dir=tmp_path / ".ajisai", powercontext_fail_open=True)
+    report = await run_scholarqa_benchmark(
+        cases=both_cases,
+        dataset_source=both_src,
+        arms=["ajisai_agent"],
+        llm=OfflineEvalLLM(),
+        judge_llm=_SeparateJudgeLLM(),
+        search=OfflineEvalSearch(settings),
+        base_settings=settings,
+        max_papers=1,
+    )
+    assert report.metadata["judge_model"] == "separate-judge-llm"
+    assert set(report.metadata["subsets"]) == {"cs", "multi"}
+    summary = report.summaries["ajisai_agent"]
+    assert "rubric_coverage" in summary.metrics
+    assert "reference_alignment" in summary.metrics
+    assert summary.metrics["reference_alignment"] == 0.8
+
+    fig_dir = tmp_path / "sqa_figs"
+    paths = render_suite_charts(report, out_dir=fig_dir, theme="light", export_png=True, dpi=144)
+    assert {p.name for p in paths} == {"scholarqa-alce-summary.svg", "scholarqa-alce-summary.png"}

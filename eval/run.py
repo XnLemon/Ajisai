@@ -16,16 +16,20 @@ from ajisai.providers.factory import create_llm_provider
 from ajisai.tools.academic_clients import AcademicSearchAggregator
 from eval.benchmarks.ablation_eval import DEFAULT_ABLATION_STAGES, run_qasper_ablation
 from eval.benchmarks.citeme_eval import run_citeme_benchmark
+from eval.benchmarks.peerqa_eval import run_peerqa_benchmark
 from eval.benchmarks.qasper_eval import run_qasper_benchmark
 from eval.benchmarks.scholarqa_eval import run_scholarqa_benchmark
 from eval.datasets.citeme import load_citeme_cases
+from eval.datasets.peerqa import load_peerqa_cases
 from eval.datasets.qasper import load_qasper_cases
 from eval.datasets.scholarqa import load_scholarqa_cases
 from eval.plotting import render_suite_charts
 from eval.runners import CachedAcademicSearchAggregator
-from eval.schemas import AblationStage, EvalArm, SuiteReport
+from eval.schemas import AblationStage, EvalArm, ScholarQASubset, SuiteReport
 
-app = typer.Typer(help="Ajisai 3-way thesis benchmark harness (CiteME / QASPER / ScholarQA-CS+ALCE / Ablation).")
+app = typer.Typer(
+    help="Ajisai 3-way thesis benchmark harness (CiteME / QASPER / PeerQA / ScholarQA-CS+Multi / Ablation)."
+)
 console = Console()
 
 VALID_ARMS: tuple[EvalArm, ...] = ("naive_rag", "fixed_pipeline", "ajisai_agent")
@@ -199,22 +203,77 @@ def qasper(
 
 
 @app.command()
+def peerqa(
+    conditional_expand: bool = typer.Option(
+        False, "--conditional-expand", help="Check FTS evidence before expanding the query."
+    ),
+    no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
+    no_extraction: bool = typer.Option(False, "--no-extraction", help="Answer from raw anchors only."),
+    answerable_only: bool = typer.Option(False, "--answerable-only", help="Exclude unanswerable questions."),
+    limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
+    arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
+    dataset: Path | None = typer.Option(None, "--dataset", help="Local PeerQA qa.jsonl file or directory."),
+    papers: Path | None = typer.Option(None, "--papers", help="Optional PeerQA papers.jsonl path."),
+    sample: bool = typer.Option(False, "--sample", help="Run built-in ML/Geoscience smoke sample."),
+    output: Path | None = typer.Option(None, "--output", "-o"),
+    plot_dir: Path | None = typer.Option(None, "--plot-dir"),
+) -> None:
+    """Run PeerQA (NAACL 2025) peer-review QA and unanswerable abstention benchmark."""
+    selected_arms = _parse_arms(arms)
+    cases, source = load_peerqa_cases(
+        dataset_path=dataset,
+        papers_path=papers,
+        use_sample=sample,
+        limit=limit,
+        include_unanswerable=not answerable_only,
+    )
+    settings = get_settings()
+    llm = create_llm_provider(settings)
+
+    report = asyncio.run(
+        run_peerqa_benchmark(
+            cases=cases,
+            dataset_source=source,
+            arms=selected_arms,
+            llm=llm,
+            base_settings=settings,
+            conditional_expand=conditional_expand,
+            evidence_replan=not no_replan,
+            extract_evidence=not no_extraction,
+            on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
+        )
+    )
+    _publish(report, output, plot_dir)
+
+
+@app.command()
 def scholarqa(
+    subset: ScholarQASubset = typer.Option("cs", "--subset", help="Dataset subset: cs, multi, or both."),
     limit: int = typer.Option(15, "--limit", "-n", min=1, max=100),
     arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
     max_papers: int = typer.Option(3, "--max-papers", min=1, max=10),
-    dataset: Path | None = typer.Option(None, "--dataset", help="Local ScholarQA-CS JSONL file."),
-    sample: bool = typer.Option(False, "--sample", help="Run built-in CS research smoke sample."),
+    judge_model: str | None = typer.Option(
+        None, "--judge-model", help="Optional separate model name for ALCE/rubric/reference judging."
+    ),
+    dataset: Path | None = typer.Option(None, "--dataset", help="Local ScholarQA JSON/JSONL file."),
+    sample: bool = typer.Option(False, "--sample", help="Run built-in CS/Multi research smoke sample."),
     cache: bool = typer.Option(True, "--cache/--no-cache", help="Cache clean search/ref lookups in eval/.cache/."),
     strict_providers: bool = typer.Option(False, "--strict-providers", help="Fail instead of publishing when any provider warns."),
     output: Path | None = typer.Option(None, "--output", "-o"),
     plot_dir: Path | None = typer.Option(None, "--plot-dir"),
 ) -> None:
-    """Run ScholarQA-CS end-to-end 3-way synthesis + ALCE citation precision/recall benchmark."""
+    """Run ScholarQA-CS/Multi end-to-end 3-way synthesis + ALCE/rubric/reference benchmark."""
     selected_arms = _parse_arms(arms)
-    cases, source = load_scholarqa_cases(dataset_path=dataset, use_sample=sample, limit=limit)
+    cases, source = load_scholarqa_cases(
+        subset=subset, dataset_path=dataset, use_sample=sample, limit=limit
+    )
     settings = get_settings()
     llm = create_llm_provider(settings)
+    judge_llm = (
+        create_llm_provider(settings.model_copy(update={"openai_model": judge_model}))
+        if judge_model
+        else None
+    )
     base_search = AcademicSearchAggregator(settings)
     search = CachedAcademicSearchAggregator(base_search) if cache else base_search
 
@@ -227,6 +286,7 @@ def scholarqa(
             search=search,
             base_settings=settings,
             max_papers=max_papers,
+            judge_llm=judge_llm,
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )

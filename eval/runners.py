@@ -122,6 +122,7 @@ class _ReplanQueries(BaseModel):
 class _GroundedAnswer(BaseModel):
     answer: str
     citation_ids: list[str] = Field(default_factory=list)
+    unanswerable: bool = False
 
 
 GROUNDED_QA_SYSTEM_PROMPT = (
@@ -131,6 +132,30 @@ GROUNDED_QA_SYSTEM_PROMPT = (
     "instead of a platform), state that clearly instead of claiming the information is missing. "
     "Populate `citation_ids` with exact `source_id` strings and cite inline as `[cite:<source_id>]`."
 )
+
+GROUNDED_QA_ABSTAIN_SYSTEM_PROMPT = (
+    GROUNDED_QA_SYSTEM_PROMPT
+    + " If the provided evidence genuinely does not contain the answer, set `unanswerable=true` "
+    "and state briefly that the paper does not report this information instead of fabricating details."
+)
+
+_ABSTENTION_PHRASES = (
+    "unanswerable",
+    "not specified",
+    "does not specify",
+    "does not mention",
+    "not mentioned",
+    "not stated",
+    "cannot be determined",
+    "no information",
+    "not reported",
+    "does not report",
+)
+
+
+def _is_abstention_text(text: str) -> bool:
+    low = text.lower()
+    return any(phrase in low for phrase in _ABSTENTION_PHRASES)
 
 
 @dataclass
@@ -164,6 +189,7 @@ class SynthesisOutcome:
     extracted_evidence_count: int = 0
     retrieval_stages: dict[str, list[SourceAnchor]] = field(default_factory=dict)
     retrieval_queries: dict[str, list[str]] = field(default_factory=dict)
+    predicted_unanswerable: bool = False
 
 
 def _flat_chunk_text(text: str, *, chunk_chars: int = 1200) -> list[str]:
@@ -404,6 +430,7 @@ async def run_qasper_arm(
     conditional_expand: bool = False,
     evidence_replan: bool = True,
     extract_evidence: bool = True,
+    allow_unanswerable: bool = False,
 ) -> SynthesisOutcome:
     """Compare flat naive_rag vs fixed_pipeline vs ajisai_agent over one full-text CS paper."""
     started = time.perf_counter()
@@ -506,16 +533,17 @@ async def run_qasper_arm(
             )
             synthesis_context = f"Anchors:\n{evidence_block}"
 
+    predicted_unanswerable = False
     if arm == "naive_rag":
         flat_block = "\n\n".join(
             f"[Chunk {idx + 1}]\n{a.text}" for idx, a in enumerate(recalled)
         )
+        naive_sys = "Answer the research question concisely based on the excerpts. Cite sources in brackets."
+        if allow_unanswerable:
+            naive_sys += " If the excerpts do not contain the answer, state clearly that it is not reported."
         resp = await llm.chat(
             [
-                ChatMessage(
-                    role="system",
-                    content="Answer the research question concisely based on the excerpts. Cite sources in brackets.",
-                ),
+                ChatMessage(role="system", content=naive_sys),
                 ChatMessage(
                     role="user",
                     content=f"Question: {question}\n\nExcerpts:\n{flat_block}",
@@ -528,10 +556,13 @@ async def run_qasper_arm(
         answer_text = resp.content
         # Remove only reference markers, preserving bracketed scientific content.
         answer_body = _CHUNK_CITE_RE.sub(" ", answer_text).strip()
+        if allow_unanswerable:
+            predicted_unanswerable = _is_abstention_text(answer_body)
     else:
+        sys_prompt = GROUNDED_QA_ABSTAIN_SYSTEM_PROMPT if allow_unanswerable else GROUNDED_QA_SYSTEM_PROMPT
         structured = await llm.structured_output(
             [
-                ChatMessage(role="system", content=GROUNDED_QA_SYSTEM_PROMPT),
+                ChatMessage(role="system", content=sys_prompt),
                 ChatMessage(
                     role="user",
                     content=f"Paper: {paper_title}\nQuestion: {question}\n\n{synthesis_context}",
@@ -548,6 +579,8 @@ async def run_qasper_arm(
             lambda m: by_id[m.group(1)].formatted if m.group(1) in by_id else m.group(0),
             structured.answer,
         )
+        if allow_unanswerable:
+            predicted_unanswerable = bool(structured.unanswerable) or _is_abstention_text(answer_body)
 
     elapsed = int((time.perf_counter() - started) * 1000)
     return SynthesisOutcome(
@@ -564,6 +597,7 @@ async def run_qasper_arm(
         extracted_evidence_count=extracted_count,
         retrieval_stages=pipe_res.stages if arm == "ajisai_agent" else {},
         retrieval_queries=pipe_res.queries if arm == "ajisai_agent" else {},
+        predicted_unanswerable=predicted_unanswerable,
     )
 
 

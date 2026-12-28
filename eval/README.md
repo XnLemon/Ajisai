@@ -16,7 +16,8 @@
 | :--- | :--- | :--- | :--- |
 | **`citeme`** | 给论文草稿补全精准引用（`augment`） | [`bethgelab/CiteME`](https://huggingface.co/datasets/bethgelab/CiteME)（本地 CSV / `HF_TOKEN` / `--sample`） | `Recall@1/@3/@5`、`MRR`、工具准确率、`Replan` 补救率 |
 | **`qasper`** | CS 论文全文精读与原文证据定位 | [`allenai/qasper` v0.3 dev](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz)（自动下载缓存 / `--sample`） | 证据 `Recall@1/@3/@5`、章节归因准确率、`Answer F1`、可追溯率 |
-| **`scholarqa`** | 端到端多文献调研综合与引用归因 | [`AkariAsai/ScholarQABench` CS](https://github.com/AkariAsai/ScholarQABench)（自动下载缓存 / `--sample`） | 任务完成率、工具准确率、锚点核验率、**ALCE Citation Precision / Recall** |
+| **`peerqa`** | 审稿提问全文精读与拒答判定（NAACL 2025） | [`UKPLab/PeerQA` v1.0](https://huggingface.co/datasets/UKPLab/PeerQA)（自动下载缓存 / 本地 `qa.jsonl`+`papers.jsonl` / `--sample`） | 可回答样本 `Recall@1/@3/@5`、`MRR@5`、`Answer F1`；不可回答样本 `Unanswerable F1` / `Answerability Accuracy` |
+| **`scholarqa`** | 端到端多文献调研综合与引用归因（CS + 跨学科） | [`AkariAsai/ScholarQABench`](https://github.com/AkariAsai/ScholarQABench) `--subset cs\|multi\|both`（自动下载缓存 / `--sample`） | **CS 加权 Rubric 覆盖率**、**Multi 参考答案对齐**、`ALCE Precision / Recall`、锚点核验率（支持 `--judge-model`） |
 | **`ablation`** | 五阶控制变量消融实验（同模型 / 同章节锚点 / 同生成核） | `allenai/qasper` v0.3 dev / `--sample` | `Single Query → +Multi-Query RRF → +Rerank → +Replan → +Extraction` 各阶 `Recall@1/@3/@5` 与正文 `Answer F1` |
 
 ## 3. 快速运行
@@ -29,8 +30,14 @@ uv run python -m eval.run citeme --dataset eval/data/DATASET.csv --limit 30 --pl
 # 2) QASPER（自动下载并缓存 v0.3 dev CS 论文集，或 --sample 试跑）
 uv run python -m eval.run qasper --limit 20 --plot-dir eval/figures
 
-# 3) ScholarQA-CS + ALCE 引用归因三组对照（建议在 .env 配置 AJISAI_OPENALEX_API_KEY 以避免匿名 429）
-uv run python -m eval.run scholarqa --limit 15 --max-papers 3 --strict-providers --plot-dir eval/figures
+# 2b) PeerQA (NAACL 2025)：含可回答证据定位与不可回答拒答评测
+uv run python -m eval.run peerqa --sample --plot-dir eval/figures
+uv run python -m eval.run peerqa --limit 20 --plot-dir eval/figures
+
+# 3) ScholarQA-CS（专家 Rubric）/ ScholarQA-Multi（跨学科参考答案）+ ALCE 引用归因
+uv run python -m eval.run scholarqa --subset cs --limit 15 --max-papers 3 --strict-providers --plot-dir eval/figures
+uv run python -m eval.run scholarqa --subset multi --limit 15 --max-papers 3 --strict-providers --plot-dir eval/figures
+uv run python -m eval.run scholarqa --subset both --limit 20 --judge-model gpt-4o --plot-dir eval/figures
 
 # 4) 五阶控制变量消融实验（需开启 PowerContext Server 以验证 +Memory 阶段）
 uv run python -m eval.run ablation --limit 12 --plot-dir eval/figures
@@ -133,3 +140,5 @@ uv run python -m eval.run qasper --arms ajisai_agent -n 6 --conditional-expand -
 uv run python -m eval.run qasper --arms ajisai_agent -n 50 --no-extraction --no-replan -o eval/results/off.json
 uv run python -m eval.run qasper --arms ajisai_agent -n 50 --no-extraction -o eval/results/on.json
 ```
+
+另见 [Batch 6 多论文证据选择对照](../docs/benchmarks/multi-paper-selection.md)，包含固定候选消融、补检和生成结果。

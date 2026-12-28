@@ -20,7 +20,8 @@ AblationStage = Literal[
     "plus_memory",
 ]
 ArmName = EvalArm | AblationStage
-SuiteName = Literal["citeme", "qasper", "scholarqa", "ablation"]
+SuiteName = Literal["citeme", "qasper", "peerqa", "scholarqa", "ablation"]
+ScholarQASubset = Literal["cs", "multi", "both"]
 
 
 class ALCEClaimCheck(BaseModel):
@@ -48,6 +49,30 @@ class ALCEScores(BaseModel):
     citation_precision: float = 0.0
     citation_recall: float = 0.0
     anchor_verification_rate: float = 0.0
+
+
+class RubricCriterionCheck(BaseModel):
+    """Per-criterion judgment for ScholarQA-CS weighted rubric coverage."""
+
+    criterion: str
+    covered: bool = False
+    score: float = Field(default=0.0, ge=0.0, le=1.0)
+    reason: str = ""
+
+
+class RubricJudgeOutput(BaseModel):
+    """Structured LLM-as-a-judge output for rubric evaluation."""
+
+    checks: list[RubricCriterionCheck] = Field(default_factory=list)
+
+
+class ReferenceAlignmentOutput(BaseModel):
+    """Structured LLM-as-a-judge output comparing a synthesis against an expert reference answer."""
+
+    coverage: float = Field(default=0.0, ge=0.0, le=1.0)
+    factual_consistency: float = Field(default=0.0, ge=0.0, le=1.0)
+    citation_support: float = Field(default=0.0, ge=0.0, le=1.0)
+    reason: str = ""
 
 
 class CaseResult(BaseModel):

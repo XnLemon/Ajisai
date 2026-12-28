@@ -7,7 +7,15 @@ from collections import Counter
 
 from ajisai.models.domain import PaperRecord, ResolvedCitation, SourceAnchor
 from ajisai.providers.base import ChatMessage, LLMProvider
-from eval.schemas import ALCEJudgeOutput, ALCEScores, ArmName, ArmSummary, CaseResult
+from eval.schemas import (
+    ALCEJudgeOutput,
+    ALCEScores,
+    ArmName,
+    ArmSummary,
+    CaseResult,
+    ReferenceAlignmentOutput,
+    RubricJudgeOutput,
+)
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 _ARXIV_RE = re.compile(r"([0-9]{4}\.[0-9]{4,5})")
@@ -246,6 +254,179 @@ async def evaluate_alce_grounding(
         citation_recall=round(supported / total_claims, 4),
         anchor_verification_rate=verification_rate,
     )
+
+
+def compute_unanswerable_metrics(results: list[tuple[bool, bool]]) -> dict[str, float]:
+    """Compute answerability accuracy and unanswerable precision/recall/F1.
+
+    Each entry is ``(gold_unanswerable, pred_unanswerable)``.
+    """
+    if not results:
+        return {}
+    tp = sum(1 for g, p in results if g and p)
+    fp = sum(1 for g, p in results if not g and p)
+    fn = sum(1 for g, p in results if g and not p)
+    correct = sum(1 for g, p in results if g == p)
+    prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+    return {
+        "answerability_accuracy": round(correct / len(results), 4),
+        "unanswerable_precision": round(prec, 4),
+        "unanswerable_recall": round(rec, 4),
+        "unanswerable_f1": round(f1, 4),
+    }
+
+
+async def evaluate_rubric_coverage(
+    *,
+    llm: LLMProvider | None,
+    question: str,
+    report_text: str,
+    rubrics: list[tuple[str, float]],
+) -> tuple[float, list[dict[str, object]]]:
+    """Score weighted ScholarQA-CS rubric coverage across expert criteria."""
+    clean_rubrics = [(c.strip(), max(0.0, float(w))) for c, w in rubrics if c.strip()]
+    if not clean_rubrics:
+        return 0.0, []
+    total_w = sum(w for _, w in clean_rubrics) or float(len(clean_rubrics))
+
+    if llm is not None and report_text.strip():
+        rubric_block = "\n".join(
+            f"{idx}. (weight={w:.3f}) {crit}"
+            for idx, (crit, w) in enumerate(clean_rubrics, start=1)
+        )
+        verdict = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "You are an expert rubric evaluator for scientific literature synthesis. "
+                        "Evaluate each numbered criterion in order and return exactly one check per criterion "
+                        "with `covered` (bool), `score` in [0.0, 1.0], and a concise `reason`."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=(
+                        f"Question:\n{question}\n\n"
+                        f"Generated Report:\n{report_text[:4500]}\n\n"
+                        f"Criteria:\n{rubric_block}"
+                    ),
+                ),
+            ],
+            RubricJudgeOutput,
+            temperature=0.0,
+        )
+        details: list[dict[str, object]] = []
+        weighted_sum = 0.0
+        for idx, (crit, w) in enumerate(clean_rubrics):
+            chk = verdict.checks[idx] if idx < len(verdict.checks) else None
+            raw_score = chk.score if chk is not None else 0.0
+            score = max(0.0, min(1.0, float(raw_score)))
+            covered = bool(chk.covered) if chk is not None else score >= 0.5
+            weight = w if sum(x[1] for x in clean_rubrics) > 0 else 1.0
+            weighted_sum += weight * score
+            details.append(
+                {
+                    "criterion": crit,
+                    "weight": w,
+                    "covered": covered,
+                    "score": round(score, 4),
+                    "reason": chk.reason if chk is not None else "",
+                }
+            )
+        return round(weighted_sum / total_w, 4), details
+
+    # Deterministic lexical fallback when no judge LLM is available.
+    report_toks = set(normalize_tokens(report_text))
+    details = []
+    weighted_sum = 0.0
+    for crit, w in clean_rubrics:
+        crit_toks = set(normalize_tokens(crit))
+        ratio = (len(report_toks & crit_toks) / len(crit_toks)) if crit_toks else 0.0
+        score = 1.0 if ratio >= 0.25 else min(1.0, ratio / 0.25)
+        weight = w if sum(x[1] for x in clean_rubrics) > 0 else 1.0
+        weighted_sum += weight * score
+        details.append(
+            {
+                "criterion": crit,
+                "weight": w,
+                "covered": score >= 0.5,
+                "score": round(score, 4),
+                "reason": "lexical_fallback",
+            }
+        )
+    return round(weighted_sum / total_w, 4), details
+
+
+async def evaluate_reference_alignment(
+    *,
+    llm: LLMProvider | None,
+    question: str,
+    report_text: str,
+    reference_answer: str,
+    reference_citations: list[str] | None = None,
+) -> dict[str, float]:
+    """Compare a generated literature synthesis against an expert reference answer."""
+    ref = reference_answer.strip()
+    if not ref:
+        return {}
+    if not report_text.strip():
+        return {
+            "reference_coverage": 0.0,
+            "reference_consistency": 0.0,
+            "reference_citation_support": 0.0,
+            "reference_alignment": 0.0,
+        }
+
+    if llm is not None:
+        cit_block = (
+            "\n".join(f"- {c}" for c in reference_citations[:12])
+            if reference_citations
+            else "(none provided)"
+        )
+        verdict = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Evaluate how well the generated scientific synthesis aligns with the expert "
+                        "reference answer across three [0.0, 1.0] dimensions: "
+                        "`coverage` (key points covered), `factual_consistency` (no contradictions or "
+                        "unsupported extrapolations), and `citation_support` (inline citations back key claims)."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=(
+                        f"Question:\n{question}\n\n"
+                        f"Expert Reference Answer:\n{ref[:3500]}\n\n"
+                        f"Reference Source Titles:\n{cit_block}\n\n"
+                        f"Generated Report:\n{report_text[:4500]}"
+                    ),
+                ),
+            ],
+            ReferenceAlignmentOutput,
+            temperature=0.0,
+        )
+        cov = round(max(0.0, min(1.0, verdict.coverage)), 4)
+        cons = round(max(0.0, min(1.0, verdict.factual_consistency)), 4)
+        cit = round(max(0.0, min(1.0, verdict.citation_support)), 4)
+        return {
+            "reference_coverage": cov,
+            "reference_consistency": cons,
+            "reference_citation_support": cit,
+            "reference_alignment": round((cov + cons + cit) / 3.0, 4),
+        }
+
+    f1 = token_f1(report_text, ref)
+    return {
+        "reference_coverage": f1,
+        "reference_consistency": f1,
+        "reference_citation_support": f1,
+        "reference_alignment": f1,
+    }
 
 
 def summarize_arm(arm: ArmName, results: list[CaseResult]) -> ArmSummary:

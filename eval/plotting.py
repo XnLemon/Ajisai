@@ -267,20 +267,48 @@ def render_suite_charts(
         )
         written.extend([p for p in (svg_p, png_p) if p is not None])
 
-    else:  # scholarqa
-        bars = GroupedBarChart(
-            title="ScholarQA-CS 端到端科研综合与 ALCE 引用归因对比",
-            subtitle="同模型评判 · 扁平组无原文锚点，归因指标仅供诊断",
-            categories=["任务完成率", "工具成功率", "锚点核验率", "ALCE Precision", "ALCE Recall"],
+    elif report.suite == "peerqa":
+        curve = LineCurveChart(
+            title="PeerQA (2025) 审稿问答证据召回曲线（Recall@K）",
+            subtitle="真实审稿提问与作者标注 · 仅在可回答样本上计算召回",
+            x_labels=["Recall@1", "Recall@3", "Recall@5"],
             series=[
                 (
                     ARM_LABELS[a],
                     [
-                        report.summaries[a].completion_rate,
-                        report.summaries[a].tool_accuracy,
-                        report.summaries[a].metrics.get("anchor_verification", 0.0),
-                        report.summaries[a].metrics.get("alce_precision", 0.0),
-                        report.summaries[a].metrics.get("alce_recall", 0.0),
+                        report.summaries[a].metrics.get("recall@1", 0.0),
+                        report.summaries[a].metrics.get("recall@3", 0.0),
+                        report.summaries[a].metrics.get("recall@5", 0.0),
+                    ],
+                    ARM_COLORS[a],
+                )
+                for a in arms
+            ],
+            y_min=0.0,
+            y_max=1.0,
+            value_fmt="{:.0%}",
+            footnote=footnote,
+            theme=theme,
+        )
+        svg_p, png_p = curve.save(
+            out_root / "peerqa-recall-curve.svg",
+            png_path=(out_root / "peerqa-recall-curve.png") if export_png else None,
+            dpi=dpi,
+        )
+        written.extend([p for p in (svg_p, png_p) if p is not None])
+
+        bars = GroupedBarChart(
+            title="PeerQA (2025) 检索、回答与拒答能力对比",
+            subtitle="扁平组无结构化锚点，锚点可定位率零值表示功能缺失。",
+            categories=["Recall@5", "正文 F1", "拒答 F1", "锚点可定位率"],
+            series=[
+                (
+                    ARM_LABELS[a],
+                    [
+                        report.summaries[a].metrics.get("recall@5", 0.0),
+                        report.summaries[a].metrics.get("answer_f1", 0.0),
+                        report.summaries[a].metrics.get("unanswerable_f1", 0.0),
+                        report.summaries[a].metrics.get("traceability", 0.0),
                     ],
                     ARM_COLORS[a],
                 )
@@ -289,6 +317,59 @@ def render_suite_charts(
             y_max=1.0,
             value_fmt="{:.0%}",
             footnote=footnote,
+            theme=theme,
+        )
+        svg_p, png_p = bars.save(
+            out_root / "peerqa-summary.svg",
+            png_path=(out_root / "peerqa-summary.png") if export_png else None,
+            dpi=dpi,
+        )
+        written.extend([p for p in (svg_p, png_p) if p is not None])
+
+    else:  # scholarqa
+        src_low = report.dataset_source.lower()
+        if "cs+multi" in src_low:
+            title = "ScholarQA-CS + Multi 科研综合与引用归因对比"
+        elif "multi" in src_low:
+            title = "ScholarQA-Multi 跨学科科研综合与引用归因对比"
+        else:
+            title = "ScholarQA-CS 端到端科研综合与 ALCE 引用归因对比"
+
+        has_rubric = any("rubric_coverage" in report.summaries[a].metrics for a in arms)
+        has_ref = any("reference_alignment" in report.summaries[a].metrics for a in arms)
+        metric_specs: list[tuple[str, str]] = [
+            ("任务完成率", "__completion__"),
+            ("锚点核验率", "anchor_verification"),
+            ("ALCE Precision", "alce_precision"),
+            ("ALCE Recall", "alce_recall"),
+        ]
+        if has_rubric:
+            metric_specs.append(("Rubric 覆盖率", "rubric_coverage"))
+        if has_ref:
+            metric_specs.append(("参考对齐", "reference_alignment"))
+
+        judge_name = report.metadata.get("judge_model") or report.model_name
+        bars = GroupedBarChart(
+            title=title,
+            subtitle=f"评委模型: {judge_name} · 扁平组无原文锚点，归因指标仅供诊断",
+            categories=[label for label, _ in metric_specs],
+            series=[
+                (
+                    ARM_LABELS[a],
+                    [
+                        report.summaries[a].completion_rate
+                        if key == "__completion__"
+                        else report.summaries[a].metrics.get(key, 0.0)
+                        for _, key in metric_specs
+                    ],
+                    ARM_COLORS[a],
+                )
+                for a in arms
+            ],
+            y_max=1.0,
+            value_fmt="{:.0%}",
+            footnote=footnote,
+            w=1040 if len(metric_specs) >= 5 else 920,
             theme=theme,
         )
         svg_p, png_p = bars.save(
