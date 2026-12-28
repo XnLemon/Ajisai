@@ -53,19 +53,21 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 
 以下结果均基于 **`gpt-6-luna` + 独立运行 `powercontext==1.6.4`（`http://127.0.0.1:8000`）** 实测产出，完整运行 JSON 保存在本地 `eval/results/`（不入库）。
 
-### 5.1 QASPER 50 题重规划对照（`qasper:v0.3-dev`, n=50）
+### 5.1 QASPER 50 题全链路对照（`qasper:v0.3-dev`, n=50）
 
 ![QASPER 50 题证据召回曲线](../docs/assets/benchmarks/qasper-replan-50-curve.svg)
 
-![QASPER 50 题核心指标对照](../docs/assets/benchmarks/qasper-replan-50-summary.svg)
+![QASPER 50 题全链路演进核心指标对照](../docs/assets/benchmarks/qasper-replan-50-summary.svg)
 
 | 路径 | Recall@1 | Recall@3 | Recall@5 | Hit@1 | MRR@5 | 正文 F1 | 触发题数 | 模型调用/题 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| B4 原版 | 36.97% | 57.85% | 73.07% | 58% | 0.685 | 22.30% | 40 | 3.0 |
-| Core 关闭重规划 | 40.83% | 66.23% | 75.06% | 62% | 0.721 | 26.17% | 0 | 3.0 |
-| **Core 开启重规划** | **42.83%** | **71.23%** | **81.06%** | **64%** | **0.756** | **26.91%** | 10 | 4.2 |
+| Naive RAG | 18.97% | 41.56% | 63.05% | 28% | 0.462 | 20.67% | 0 | 1.0 |
+| Fixed Pipeline | 19.60% | 39.22% | 57.35% | 32% | 0.472 | 26.21% | 0 | 1.0 |
+| Ajisai Version B4 | 36.97% | 57.85% | 73.07% | 58% | 0.685 | 22.30% | 40 | 3.0 |
+| Ajisai Core（关闭重规划） | 40.83% | 66.23% | 75.06% | 62% | 0.721 | 26.17% | 0 | 3.0 |
+| **Ajisai Core（开启重规划）** | **42.83%** | **71.23%** | **81.06%** | **64%** | **0.756** | **26.91%** | 10 | 4.2 |
 
-固定 Core 首轮查询与排序，10/50 题触发重规划，带来 **R@5 +6.00pp**、**MRR@5 +0.035** 与 **正文 F1 +0.74pp** 提升。[逐题数据与评测明细](../docs/benchmarks/qasper-replan-50.md)
+相比 `Naive RAG`（`R@5 63.05% / MRR@5 0.462 / F1 20.67%`）与 `Fixed Pipeline`（`R@5 57.35% / MRR@5 0.472`），**`Ajisai Core（开启重规划）`** 将 `R@5` 提升至 **`81.06%`**、`MRR@5` 提升至 **`0.756`**、正文 F1 提升至 **`26.91%`**；相对 **`Ajisai Version B4`**（`7f195a6`），`R@5 +7.99pp`、`R@3 +13.38pp`、正文 F1 `+4.61pp`。[逐题数据与评测明细](../docs/benchmarks/qasper-replan-50.md)
 
 ### 5.2 CiteME 论文补引检索（`builtin-sample`, n=5）
 

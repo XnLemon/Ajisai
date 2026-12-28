@@ -1,46 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" width="920" height="400" role="img" aria-label="QASPER 50 题证据召回曲线（Recall@K）">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" role="img" aria-label="QASPER 50 题证据召回曲线（Recall@K）">
 <title>QASPER 50 题证据召回曲线（Recall@K）</title>
-<rect x="0.5" y="0.5" width="919" height="399" rx="12" fill="#FAF9F6" stroke="#E4E8F0" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="959" height="429" rx="12" fill="#FAF9F6" stroke="#E4E8F0" stroke-width="1"/>
 <text x="32" y="38" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#1C2029">QASPER 50 题证据召回曲线（Recall@K）</text>
-<text x="32" y="59" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#5A6475">B4 原版 vs Core 关闭重规划 vs Core 开启重规划（无提取层）</text>
+<text x="32" y="59" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#5A6475">传统基线 vs Ajisai Version B4 vs Ajisai Core 演进对比</text>
 <line x1="32" y1="82" x2="48" y2="82" stroke="#9AA4B5" stroke-width="2.5" stroke-linecap="round"/>
 <circle cx="40" cy="82" r="3.2" fill="#9AA4B5"/>
-<text x="54" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">B4 原版</text>
-<line x1="120.8" y1="82" x2="136.8" y2="82" stroke="#5F6E85" stroke-width="2.5" stroke-linecap="round"/>
-<circle cx="128.8" cy="82" r="3.2" fill="#5F6E85"/>
-<text x="142.8" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Core 关闭重规划</text>
-<line x1="259.8" y1="82" x2="275.8" y2="82" stroke="#4B5FD6" stroke-width="2.5" stroke-linecap="round"/>
-<circle cx="267.8" cy="82" r="3.2" fill="#4B5FD6"/>
-<text x="281.8" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Core 开启重规划 (Ours)</text>
-<line x1="74" y1="324" x2="876" y2="324" stroke="#1C2029" stroke-width="1.2"/>
-<text x="64" y="328" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">0.0%</text>
-<line x1="74" y1="273.5" x2="876" y2="273.5" stroke="#E4E8F0" stroke-width="1"/>
-<text x="64" y="277.5" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">25.0%</text>
-<line x1="74" y1="223" x2="876" y2="223" stroke="#E4E8F0" stroke-width="1"/>
-<text x="64" y="227" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">50.0%</text>
-<line x1="74" y1="172.5" x2="876" y2="172.5" stroke="#E4E8F0" stroke-width="1"/>
-<text x="64" y="176.5" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">75.0%</text>
-<line x1="74" y1="122" x2="876" y2="122" stroke="#E4E8F0" stroke-width="1"/>
+<text x="54" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Naive RAG</text>
+<line x1="137.2" y1="82" x2="153.2" y2="82" stroke="#5F6E85" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="145.2" cy="82" r="3.2" fill="#5F6E85"/>
+<text x="159.2" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Fixed Pipeline</text>
+<line x1="276.4" y1="82" x2="292.4" y2="82" stroke="#C26D3A" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="284.4" cy="82" r="3.2" fill="#C26D3A"/>
+<text x="298.4" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai vB4</text>
+<line x1="388.4" y1="82" x2="404.4" y2="82" stroke="#2F857A" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="396.4" cy="82" r="3.2" fill="#2F857A"/>
+<text x="410.4" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai Core (无重规划)</text>
+<line x1="576.4" y1="82" x2="592.4" y2="82" stroke="#4B5FD6" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="584.4" cy="82" r="3.2" fill="#4B5FD6"/>
+<text x="598.4" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai Core (开启重规划)</text>
+<line x1="74" y1="354" x2="916" y2="354" stroke="#1C2029" stroke-width="1.2"/>
+<text x="64" y="358" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">0.0%</text>
+<line x1="74" y1="296" x2="916" y2="296" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="300" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">25.0%</text>
+<line x1="74" y1="238" x2="916" y2="238" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="242" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">50.0%</text>
+<line x1="74" y1="180" x2="916" y2="180" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="184" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">75.0%</text>
+<line x1="74" y1="122" x2="916" y2="122" stroke="#E4E8F0" stroke-width="1"/>
 <text x="64" y="126" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">100.0%</text>
-<text x="110" y="348" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@1</text>
-<text x="475" y="348" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@3</text>
-<text x="840" y="348" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@5</text>
-<path d="M 110 249.3 L 475 207.1 L 840 176.4" fill="none" stroke="#9AA4B5" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4"/>
-<path d="M 110 241.5 L 475 190.2 L 840 172.4" fill="none" stroke="#5F6E85" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 110 237.5 L 475 180.1 L 840 160.3" fill="none" stroke="#4B5FD6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-<circle cx="110" cy="249.3" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
-<circle cx="475" cy="207.1" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
-<circle cx="840" cy="176.4" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
-<circle cx="110" cy="241.5" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
-<circle cx="475" cy="190.2" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
-<circle cx="840" cy="172.4" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
-<circle cx="110" cy="237.5" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
-<circle cx="475" cy="180.1" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
-<circle cx="840" cy="160.3" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
-<text x="110" y="226.5" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">42.8%</text>
-<text x="475" y="169.1" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">71.2%</text>
-<text x="850" y="164.3" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">81.1%</text>
-<text x="850" y="178.8" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#5F6E85">75.1%</text>
-<text x="850" y="193.3" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#9AA4B5">73.1%</text>
-<text x="32" y="386" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#5A6475">Dataset: qasper:v0.3-dev (n=50) · Model: gpt-6-luna · 2026-12-28</text>
+<text x="110" y="378" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@1</text>
+<text x="495" y="378" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@3</text>
+<text x="880" y="378" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="600" fill="#1C2029">Recall@5</text>
+<path d="M 110 310 L 495 257.6 L 880 207.7" fill="none" stroke="#9AA4B5" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4"/>
+<path d="M 110 308.5 L 495 263 L 880 220.9" fill="none" stroke="#5F6E85" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 110 268.2 L 495 219.8 L 880 184.5" fill="none" stroke="#C26D3A" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 110 259.3 L 495 200.3 L 880 179.9" fill="none" stroke="#2F857A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 110 254.6 L 495 188.7 L 880 165.9" fill="none" stroke="#4B5FD6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="110" cy="310" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
+<circle cx="495" cy="257.6" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
+<circle cx="880" cy="207.7" r="4.2" fill="#FFFFFF" stroke="#9AA4B5" stroke-width="2.2"/>
+<circle cx="110" cy="308.5" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
+<circle cx="495" cy="263" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
+<circle cx="880" cy="220.9" r="4.2" fill="#FFFFFF" stroke="#5F6E85" stroke-width="2.2"/>
+<circle cx="110" cy="268.2" r="4.2" fill="#FFFFFF" stroke="#C26D3A" stroke-width="2.2"/>
+<circle cx="495" cy="219.8" r="4.2" fill="#FFFFFF" stroke="#C26D3A" stroke-width="2.2"/>
+<circle cx="880" cy="184.5" r="4.2" fill="#FFFFFF" stroke="#C26D3A" stroke-width="2.2"/>
+<circle cx="110" cy="259.3" r="4.2" fill="#FFFFFF" stroke="#2F857A" stroke-width="2.2"/>
+<circle cx="495" cy="200.3" r="4.2" fill="#FFFFFF" stroke="#2F857A" stroke-width="2.2"/>
+<circle cx="880" cy="179.9" r="4.2" fill="#FFFFFF" stroke="#2F857A" stroke-width="2.2"/>
+<circle cx="110" cy="254.6" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
+<circle cx="495" cy="188.7" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
+<circle cx="880" cy="165.9" r="4.2" fill="#FFFFFF" stroke="#4B5FD6" stroke-width="2.2"/>
+<text x="110" y="243.6" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">42.8%</text>
+<text x="495" y="177.7" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">71.2%</text>
+<text x="890" y="169.9" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#4B5FD6">81.1%</text>
+<text x="890" y="184.4" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#2F857A">75.1%</text>
+<text x="890" y="198.9" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#C26D3A">73.1%</text>
+<text x="890" y="213.4" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#9AA4B5">63.0%</text>
+<text x="890" y="227.9" text-anchor="start" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="10.8" font-weight="600" fill="#5F6E85">57.4%</text>
+<text x="32" y="416" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#5A6475">Dataset: qasper:v0.3-dev (n=50) · Model: gpt-6-luna · 2026-12-28</text>
 </svg>
