@@ -1,0 +1,120 @@
+"""QASPER 3-way full-text evidence Recall@K, section attribution, and answer F1 runner."""
+
+from __future__ import annotations
+
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from ajisai.config import Settings
+from ajisai.providers.base import LLMProvider
+from eval.datasets.qasper import QasperCase
+from eval.metrics import (
+    best_token_f1,
+    evidence_recall_at_k,
+    summarize_arm,
+)
+from eval.runners import run_qasper_arm
+from eval.schemas import CaseResult, EvalArm, SuiteReport
+
+
+async def run_qasper_benchmark(
+    *,
+    cases: list[QasperCase],
+    dataset_source: str,
+    arms: list[EvalArm],
+    llm: LLMProvider,
+    base_settings: Settings,
+    top_k: int = 5,
+    on_progress: Callable[[str], None] | None = None,
+) -> SuiteReport:
+    """Evaluate naive_rag vs fixed_pipeline vs ajisai_agent over QASPER CS full-text papers."""
+    all_results: list[CaseResult] = []
+    by_arm: dict[EvalArm, list[CaseResult]] = {arm: [] for arm in arms}
+
+    with tempfile.TemporaryDirectory(prefix="ajisai_qasper_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for idx, case in enumerate(cases, start=1):
+            for arm in arms:
+                if on_progress:
+                    on_progress(f"[QASPER {idx}/{len(cases)}] arm={arm} paper={case.paper_id}")
+                arm_settings = base_settings.model_copy(
+                    update={"data_dir": tmp_root / f"{arm}_{idx}"}
+                )
+                try:
+                    outcome = await run_qasper_arm(
+                        arm=arm,
+                        paper_id=case.paper_id,
+                        paper_title=case.paper_title,
+                        sections=case.sections,
+                        question=case.question,
+                        llm=llm,
+                        settings=arm_settings,
+                        top_k=top_k,
+                    )
+                    rec_scores = evidence_recall_at_k(
+                        outcome.recalled_anchors, case.gold_evidences, ks=(1, 3, 5)
+                    )
+                    ans_f1 = best_token_f1(outcome.answer_text, case.gold_answers)
+                    total_c = len(outcome.citations)
+                    verified_c = sum(1 for c in outcome.citations if c.verified)
+                    trace_rate = round(verified_c / total_c, 4) if total_c > 0 else 0.0
+
+                    # Section attribution accuracy: did top-k recalled anchors hit any gold section?
+                    gold_sec_low = {s.lower() for s in case.gold_sections}
+                    if gold_sec_low:
+                        sec_hit = 1.0 if any(
+                            any(gs in a.section_path.lower() for gs in gold_sec_low)
+                            for a in outcome.recalled_anchors[:top_k]
+                        ) else 0.0
+                    else:
+                        sec_hit = 1.0
+
+                    metrics = {
+                        **rec_scores,
+                        "section_attribution": sec_hit,
+                        "answer_f1": ans_f1,
+                        "traceability": trace_rate,
+                    }
+                    res = CaseResult(
+                        case_id=case.case_id,
+                        arm=arm,
+                        completed=bool(outcome.answer_text.strip()),
+                        metrics=metrics,
+                        duration_ms=outcome.duration_ms,
+                        tool_calls=outcome.tool_calls,
+                        successful_tool_calls=outcome.successful_tool_calls,
+                        replan_count=outcome.replan_count,
+                        details={
+                            "paper_title": case.paper_title,
+                            "recalled_sections": [a.section_path for a in outcome.recalled_anchors],
+                            "gold_sections": case.gold_sections,
+                        },
+                    )
+                except Exception as exc:
+                    res = CaseResult(
+                        case_id=case.case_id,
+                        arm=arm,
+                        completed=False,
+                        metrics={
+                            "recall@1": 0.0,
+                            "recall@3": 0.0,
+                            "recall@5": 0.0,
+                            "section_attribution": 0.0,
+                            "answer_f1": 0.0,
+                            "traceability": 0.0,
+                        },
+                        error=str(exc),
+                    )
+                all_results.append(res)
+                by_arm[arm].append(res)
+
+    return SuiteReport(
+        suite="qasper",
+        dataset_source=dataset_source,
+        model_name=llm.model_name,
+        arms=arms,
+        case_count=len(cases),
+        summaries={arm: summarize_arm(arm, by_arm[arm]) for arm in arms},
+        cases=all_results,
+    )

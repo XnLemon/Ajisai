@@ -1,0 +1,262 @@
+"""Behavior tests for the 3-way evaluation suites (CiteME, QASPER, ScholarQA-CS + ALCE) and chart rendering."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TypeVar
+
+from pydantic import BaseModel
+
+from ajisai.config import Settings
+from ajisai.models.agent import EvaluationResult, ResearchPlan, SubTask
+from ajisai.models.domain import PaperRecord
+from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
+from ajisai.tools.academic_clients import AcademicSearchAggregator
+from ajisai.workflows.paper_workflows import _CompareLLMResult
+from eval.benchmarks.citeme_eval import run_citeme_benchmark
+from eval.benchmarks.qasper_eval import run_qasper_benchmark
+from eval.benchmarks.scholarqa_eval import run_scholarqa_benchmark
+from eval.datasets.citeme import load_citeme_cases
+from eval.datasets.qasper import load_qasper_cases
+from eval.datasets.scholarqa import load_scholarqa_cases
+from eval.plotting import render_suite_charts
+from eval.runners import _GroundedAnswer, _QueryProposal, _ReplanQueries
+from eval.schemas import ALCEClaimCheck, ALCEJudgeOutput
+
+T = TypeVar("T", bound=BaseModel)
+_SOURCE_ID_RE = re.compile(r"ajisai:(?:paper|draft):[a-zA-Z0-9_]+:p\d+:c\d{4}:[a-f0-9]{8}")
+
+
+class OfflineEvalLLM:
+    """Offline LLM double exercising CiteME replanning, QASPER grounded QA, and ScholarQA+ALCE."""
+
+    model_name = "offline-eval-llm"
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        tools: list[ToolDefinition] | None = None,
+        temperature: float | None = None,
+        json_mode: bool = False,
+    ) -> ChatResponse:
+        # Naive RAG free-form answer with an unverified prose citation
+        return ChatResponse(
+            content=(
+                "Section-aware memory indexing improves Recall@5 from 0.64 to 0.86 "
+                "and reduces prompt tokens by 41% [Some Unverified Paper 2024]."
+            ),
+            model=self.model_name,
+        )
+
+    async def structured_output(
+        self,
+        messages: list[ChatMessage],
+        schema: type[T],
+        *,
+        temperature: float | None = None,
+    ) -> T:
+        joined = "\n".join(m.content for m in messages)
+        sids = list(dict.fromkeys(_SOURCE_ID_RE.findall(joined)))
+        first_sid = sids[0] if sids else ""
+
+        if schema is _QueryProposal:
+            if "Recall@5" in joined or "AnchorCheck" in joined:
+                return schema.model_validate(
+                    {"queries": ["Experiments Recall@5 prompt tokens", "Results fabricated citations"]}
+                )
+            return schema.model_validate({"queries": ["interleaved reasoning acting agents"]})
+
+        if schema is _ReplanQueries:
+            # Trigger replan when ReAct is not yet in round-1 candidates
+            if "ReAct: Synergizing Reasoning" in joined:
+                return schema.model_validate({"sufficient": True, "rewritten_queries": []})
+            return schema.model_validate(
+                {"sufficient": False, "rewritten_queries": ["ReAct Synergizing Reasoning Acting"]}
+            )
+
+        if schema is _GroundedAnswer:
+            return schema.model_validate(
+                {
+                    "answer": (
+                        f"Section-aware memory indexing improves Recall@5 from 0.64 to 0.86 "
+                        f"and lowers fabricated citations to 0.0% [cite:{first_sid}]."
+                    ),
+                    "citation_ids": [first_sid] if first_sid else [],
+                }
+            )
+
+        if schema is ResearchPlan:
+            return schema.model_validate(
+                {
+                    "objective": "Compare autonomous scientific literature agents",
+                    "subtasks": [
+                        SubTask(subtask_id="s1", goal="Find literature agent papers", queries=["PaperQA agent"]).model_dump()
+                    ],
+                    "search_queries": ["PaperQA scientific literature agent"],
+                }
+            )
+
+        if schema is EvaluationResult:
+            return schema.model_validate(
+                {
+                    "sufficient": True,
+                    "coverage_score": 0.9,
+                    "missing_aspects": [],
+                    "rewritten_queries": [],
+                    "reasoning": "Sufficient evidence.",
+                }
+            )
+
+        if schema is _CompareLLMResult:
+            return schema.model_validate(
+                {
+                    "summary": "Compared PaperQA with baseline RAG.",
+                    "rows": [
+                        {
+                            "doc_id": "arxiv:2312.07559",
+                            "title": "PaperQA: Retrieval-Augmented Generative Agent for Scientific Research",
+                            "is_user_draft": False,
+                            "research_problem": "Scientific literature QA",
+                            "method": "Full-text retrieval and passage scoring agent",
+                            "metrics_and_results": "Matches expert researchers on LitQA",
+                            "innovations": "Evidence-scored synthesis",
+                            "limitations": "No cross-session scoped memory",
+                            "citation_ids": [first_sid] if first_sid else [],
+                        }
+                    ],
+                    "key_differences_vs_draft": [],
+                }
+            )
+
+        if schema is ALCEJudgeOutput:
+            has_grounded = bool(sids) and ("[PaperQA" in joined or "p.1]" in joined)
+            return schema.model_validate(
+                {
+                    "claims": [
+                        ALCEClaimCheck(
+                            claim="PaperQA matches expert researchers on LitQA.",
+                            has_citation=True,
+                            citation_ids=[first_sid] if has_grounded else [],
+                            supported_by_anchors=has_grounded,
+                        ).model_dump()
+                    ]
+                }
+            )
+
+        # Fallback for inner _RankOrder schema in CiteME reranking
+        if "ranked_paper_ids" in schema.model_fields:
+            ids = re.findall(r"- (arxiv:[0-9.]+):", joined)
+            # Put ReAct first when present
+            ordered = sorted(ids, key=lambda pid: 0 if pid == "arxiv:2210.03629" else 1)
+            return schema.model_validate({"ranked_paper_ids": ordered})
+
+        raise AssertionError(f"Unhandled schema in OfflineEvalLLM: {schema}")
+
+
+class OfflineEvalSearch(AcademicSearchAggregator):
+    """Offline search double demonstrating CiteME replan recovery and ScholarQA retrieval."""
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        providers: list[str] | None = None,
+    ) -> tuple[list[PaperRecord], list[str]]:
+        q_low = query.lower()
+        if "react" in q_low:
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2210.03629",
+                    title="ReAct: Synergizing Reasoning and Acting in Language Models",
+                    authors=["Shunyu Yao"],
+                    year=2023,
+                    abstract="Interleaves reasoning traces and task-specific tool actions.",
+                    arxiv_id="2210.03629",
+                    source_provider="arxiv",
+                )
+            ][:max_results], []
+
+        if "paperqa" in q_low or "literature" in q_low or "autonomous" in q_low:
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2312.07559",
+                    title="PaperQA: Retrieval-Augmented Generative Agent for Scientific Research",
+                    authors=["Jakub Lála"],
+                    year=2024,
+                    abstract="Full-text retrieval agent matching expert researchers on LitQA.",
+                    arxiv_id="2312.07559",
+                    source_provider="openalex",
+                )
+            ][:max_results], []
+
+        return [
+            PaperRecord(
+                paper_id="arxiv:2400.99999",
+                title="Generic Reasoning Survey",
+                authors=["Someone"],
+                year=2024,
+                abstract="Unrelated survey.",
+                arxiv_id="2400.99999",
+                source_provider="arxiv",
+            )
+        ][:max_results], []
+
+
+async def test_citeme_qasper_and_scholarqa_3way_suites_and_charts(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path / ".ajisai", powercontext_fail_open=True)
+    llm = OfflineEvalLLM()
+    search = OfflineEvalSearch(settings)
+    arms = ["naive_rag", "fixed_pipeline", "ajisai_agent"]
+
+    # 1. CiteME: Ajisai replan rescues a miss from round 1 -> Recall@1 = 1.0 & replan_recovery = 1.0
+    citeme_cases, citeme_src = load_citeme_cases(use_sample=True, limit=1)
+    citeme_report = await run_citeme_benchmark(
+        cases=citeme_cases,
+        dataset_source=citeme_src,
+        arms=arms,  # type: ignore[arg-type]
+        llm=llm,
+        search=search,
+    )
+    assert citeme_report.summaries["naive_rag"].metrics["recall@1"] == 0.0
+    assert citeme_report.summaries["ajisai_agent"].metrics["recall@1"] == 1.0
+    assert citeme_report.summaries["ajisai_agent"].metrics["replan_recovery"] == 1.0
+
+    # 2. QASPER: section-aware Ajisai hits gold sections & verifies citations unlike flat naive_rag
+    qasper_cases, qasper_src = load_qasper_cases(use_sample=True, limit=2)
+    qasper_report = await run_qasper_benchmark(
+        cases=qasper_cases,
+        dataset_source=qasper_src,
+        arms=arms,  # type: ignore[arg-type]
+        llm=llm,
+        base_settings=settings,
+    )
+    assert qasper_report.summaries["ajisai_agent"].metrics["recall@5"] == 1.0
+    assert qasper_report.summaries["ajisai_agent"].metrics["section_attribution"] == 1.0
+    assert qasper_report.summaries["ajisai_agent"].metrics["traceability"] == 1.0
+    assert qasper_report.summaries["naive_rag"].metrics["traceability"] == 0.0
+
+    # 3. ScholarQA-CS + ALCE: Ajisai achieves verified anchor attribution vs ungrounded naive_rag
+    sqa_cases, sqa_src = load_scholarqa_cases(use_sample=True, limit=1)
+    sqa_report = await run_scholarqa_benchmark(
+        cases=sqa_cases,
+        dataset_source=sqa_src,
+        arms=arms,  # type: ignore[arg-type]
+        llm=llm,
+        search=search,
+        base_settings=settings,
+        max_papers=1,
+    )
+    assert sqa_report.summaries["ajisai_agent"].completion_rate == 1.0
+    assert sqa_report.summaries["ajisai_agent"].metrics["anchor_verification"] == 1.0
+    assert sqa_report.summaries["ajisai_agent"].metrics["alce_precision"] == 1.0
+    assert sqa_report.summaries["naive_rag"].metrics["anchor_verification"] == 0.0
+
+    # 4. Hydrangea Ink chart rendering works end-to-end across all 3 SuiteReports (SVG + PNG)
+    fig_dir = tmp_path / "figures"
+    for rep in (citeme_report, qasper_report, sqa_report):
+        paths = render_suite_charts(rep, out_dir=fig_dir, theme="print", export_png=True, dpi=144)
+        assert any(p.suffix == ".svg" and p.exists() for p in paths)
+        assert any(p.suffix == ".png" and p.exists() for p in paths)

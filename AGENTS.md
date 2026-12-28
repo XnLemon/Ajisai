@@ -30,6 +30,7 @@ Mirror active core modules plus an acceptance layer under `tests/` (only create 
 - `tests/memory/`: PowerContext integration, fail-open, recall, and ranking regressions.
 - `tests/tools/`: federated search deduplication/RRF regressions and controlled tools.
 - `tests/text/`: locale catalog contracts, prompt injection safety, and CLI presentation behavior.
+- `tests/eval/`: 3-way evaluation harness and Hydrangea Ink chart rendering behavior.
 - `tests/fakes.py`: shared offline test doubles.
 
 ## 4. Verification Commands

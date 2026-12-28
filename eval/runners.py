@@ -1,0 +1,615 @@
+"""Fair 3-way system arm runners sharing identical LLM, parser, search, and storage primitives.
+
+- `naive_rag`:      Single-pass flat retrieval & free-form answer generation (no planning, no replanning, no anchor verification).
+- `fixed_pipeline`: Deterministic single-round search -> ingest -> recall -> summarize pipeline (no autonomous planning/replan).
+- `ajisai_agent`:   Full Ajisai Core autonomous planning, controlled tools, PowerContext/section-aware index, replanning, and deterministic citation verification.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel, Field
+
+from ajisai.config import Settings
+from ajisai.ingestion.parser import build_source_anchors, parse_text
+from ajisai.memory.local_index import LocalIndexStore
+from ajisai.models.agent import ResearchTaskRequest
+from ajisai.models.domain import PaperRecord, ResolvedCitation, SourceAnchor
+from ajisai.providers.base import ChatMessage, LLMProvider
+from ajisai.service import AjisaiService
+from ajisai.tools.academic_clients import AcademicSearchAggregator
+from ajisai.tools.registry import ToolContext, ToolRegistry
+
+_CITE_ID_RE = re.compile(r"\[cite:([^\]]+)\]")
+_BRACKET_CITE_RE = re.compile(r"\[([^\[\]]{3,80})\]")
+
+
+class _QueryProposal(BaseModel):
+    queries: list[str] = Field(default_factory=list)
+
+
+class _ReplanQueries(BaseModel):
+    sufficient: bool = False
+    rewritten_queries: list[str] = Field(default_factory=list)
+
+
+class _GroundedAnswer(BaseModel):
+    answer: str
+    citation_ids: list[str] = Field(default_factory=list)
+
+
+@dataclass
+class PaperSearchOutcome:
+    """Output of a CiteME-style paper discovery run under one arm."""
+
+    ranked_papers: list[PaperRecord]
+    tool_calls: int = 0
+    successful_tool_calls: int = 0
+    replan_count: int = 0
+    round1_papers: list[PaperRecord] = field(default_factory=list)
+    duration_ms: int = 0
+
+
+@dataclass
+class SynthesisOutcome:
+    """Output of a QASPER / ScholarQA-CS synthesis run under one arm."""
+
+    answer_text: str
+    recalled_anchors: list[SourceAnchor] = field(default_factory=list)
+    citations: list[ResolvedCitation] = field(default_factory=list)
+    tool_calls: int = 0
+    successful_tool_calls: int = 0
+    replan_count: int = 0
+    duration_ms: int = 0
+    completed: bool = True
+    error: str | None = None
+
+
+def _flat_chunk_text(text: str, *, chunk_chars: int = 1200) -> list[str]:
+    """Naive fixed-window chunker (ignores section hierarchy, used by `naive_rag` baseline)."""
+    clean = text.strip()
+    if not clean:
+        return []
+    return [clean[i : i + chunk_chars].strip() for i in range(0, len(clean), chunk_chars) if clean[i : i + chunk_chars].strip()]
+
+
+def _extract_excerpt_keywords(excerpt: str, *, max_terms: int = 8) -> str:
+    """Simple lexical heuristic query for naive / fixed baselines without LLM query planning."""
+    cleaned = re.sub(r"\[CITATION\]", " ", excerpt, flags=re.IGNORECASE)
+    stop = {
+        "the", "and", "for", "with", "that", "this", "from", "have", "were", "their",
+        "they", "such", "which", "these", "also", "been", "into", "more", "than", "used",
+        "using", "show", "shown", "work", "paper", "method", "approach", "model", "models",
+    }
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{3,}", cleaned) if w.lower() not in stop]
+    uniq = list(dict.fromkeys(words))[:max_terms]
+    return " ".join(uniq) if uniq else cleaned[:100].strip()
+
+
+# ---------------------------------------------------------------------------
+# 1. CiteME Runners (Excerpt with [CITATION] -> Ranked Candidate Papers)
+# ---------------------------------------------------------------------------
+
+
+async def run_citeme_naive_rag(
+    *,
+    excerpt: str,
+    search: AcademicSearchAggregator,
+    max_results: int = 5,
+) -> PaperSearchOutcome:
+    """Baseline 1: single raw-keyword arXiv-only search, no planning or deduplicated RRF."""
+    started = time.perf_counter()
+    query = _extract_excerpt_keywords(excerpt, max_terms=6)
+    try:
+        papers, _ = await search.search(query, max_results=max_results, providers=["arxiv"])
+        ok = 1
+    except Exception:
+        papers, ok = [], 0
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return PaperSearchOutcome(
+        ranked_papers=papers,
+        round1_papers=papers,
+        tool_calls=1,
+        successful_tool_calls=ok,
+        replan_count=0,
+        duration_ms=elapsed,
+    )
+
+
+async def run_citeme_fixed_pipeline(
+    *,
+    excerpt: str,
+    llm: LLMProvider,
+    search: AcademicSearchAggregator,
+    max_results: int = 5,
+) -> PaperSearchOutcome:
+    """Baseline 2: fixed 1-shot LLM query -> single federated search (no evaluation or replan)."""
+    started = time.perf_counter()
+    try:
+        proposed = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Generate 1 concise 4-8 keyword English academic search query to identify "
+                        "the paper referenced by [CITATION] in the excerpt."
+                    ),
+                ),
+                ChatMessage(role="user", content=f"Excerpt:\n{excerpt}"),
+            ],
+            _QueryProposal,
+        )
+        query = proposed.queries[0] if proposed.queries else _extract_excerpt_keywords(excerpt)
+    except Exception:
+        query = _extract_excerpt_keywords(excerpt)
+
+    try:
+        papers, _ = await search.search(query, max_results=max_results)
+        ok = 1
+    except Exception:
+        papers, ok = [], 0
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return PaperSearchOutcome(
+        ranked_papers=papers,
+        round1_papers=papers,
+        tool_calls=1,
+        successful_tool_calls=ok,
+        replan_count=0,
+        duration_ms=elapsed,
+    )
+
+
+async def run_citeme_ajisai_agent(
+    *,
+    excerpt: str,
+    llm: LLMProvider,
+    search: AcademicSearchAggregator,
+    max_results: int = 5,
+) -> PaperSearchOutcome:
+    """Ajisai Agent: multi-query decomposition -> federated RRF -> self-evaluation -> replan + rerank."""
+    started = time.perf_counter()
+    tool_calls = 0
+    ok_calls = 0
+    replan_count = 0
+
+    try:
+        plan = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "You are an academic citation detective. Given an excerpt containing [CITATION], "
+                        "propose 2 distinct concise 4-8 keyword English search queries (method/system name + task terms) "
+                        "to retrieve the exact cited paper from arXiv and OpenAlex."
+                    ),
+                ),
+                ChatMessage(role="user", content=f"Excerpt:\n{excerpt}"),
+            ],
+            _QueryProposal,
+        )
+        queries = [q.strip() for q in plan.queries if q.strip()][:2] or [
+            _extract_excerpt_keywords(excerpt)
+        ]
+    except Exception:
+        queries = [_extract_excerpt_keywords(excerpt)]
+
+    seen: dict[str, PaperRecord] = {}
+    for q in queries:
+        tool_calls += 1
+        try:
+            papers, _ = await search.search(q, max_results=max_results)
+            ok_calls += 1
+            for p in papers:
+                seen.setdefault(p.paper_id, p)
+        except Exception:
+            pass
+    round1_list = list(seen.values())
+
+    # Self-evaluate top candidates against excerpt; replan with rewritten query if uncertain
+    cand_preview = "\n".join(
+        f"- {p.paper_id}: {p.title} ({p.year}) — {p.abstract[:180]}"
+        for p in round1_list[:6]
+    )
+    try:
+        eval_res = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Check whether any candidate paper clearly matches the [CITATION] claim in the excerpt. "
+                        "If not, set sufficient=false and provide 1-2 sharper 4-8 keyword rewritten queries."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=f"Excerpt:\n{excerpt}\n\nCandidates:\n{cand_preview or '(none)'}",
+                ),
+            ],
+            _ReplanQueries,
+        )
+    except Exception:
+        eval_res = _ReplanQueries(sufficient=bool(round1_list))
+
+    if not eval_res.sufficient and eval_res.rewritten_queries:
+        replan_count = 1
+        for rq in eval_res.rewritten_queries[:2]:
+            tool_calls += 1
+            try:
+                more, _ = await search.search(rq.strip(), max_results=max_results)
+                ok_calls += 1
+                for p in more:
+                    seen.setdefault(p.paper_id, p)
+            except Exception:
+                pass
+
+    all_candidates = list(seen.values())
+    if len(all_candidates) > 1:
+        # Final relevance reranking of candidates against excerpt
+        class _RankOrder(BaseModel):
+            ranked_paper_ids: list[str] = Field(default_factory=list)
+
+        full_preview = "\n".join(
+            f"- {p.paper_id}: {p.title} ({p.year}) — {p.abstract[:220]}"
+            for p in all_candidates[:12]
+        )
+        try:
+            ranked = await llm.structured_output(
+                [
+                    ChatMessage(
+                        role="system",
+                        content=(
+                            "Rank the candidate papers from most likely to least likely to be the exact "
+                            "source cited at [CITATION] in the excerpt. Return exact `paper_id` strings."
+                        ),
+                    ),
+                    ChatMessage(
+                        role="user",
+                        content=f"Excerpt:\n{excerpt}\n\nCandidates:\n{full_preview}",
+                    ),
+                ],
+                _RankOrder,
+            )
+            by_id = {p.paper_id: p for p in all_candidates}
+            ordered = [by_id[pid] for pid in ranked.ranked_paper_ids if pid in by_id]
+            remaining = [p for p in all_candidates if p.paper_id not in set(ranked.ranked_paper_ids)]
+            all_candidates = [*ordered, *remaining]
+        except Exception:
+            pass
+
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return PaperSearchOutcome(
+        ranked_papers=all_candidates[:max_results],
+        round1_papers=round1_list[:max_results],
+        tool_calls=tool_calls,
+        successful_tool_calls=ok_calls,
+        replan_count=replan_count,
+        duration_ms=elapsed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. QASPER Runners (Full-Text Paper QA + Evidence Grounding)
+# ---------------------------------------------------------------------------
+
+
+async def run_qasper_arm(
+    *,
+    arm: str,
+    paper_id: str,
+    paper_title: str,
+    sections: list[tuple[str, list[str]]],
+    question: str,
+    llm: LLMProvider,
+    settings: Settings,
+    top_k: int = 5,
+) -> SynthesisOutcome:
+    """Compare flat naive_rag vs fixed_pipeline vs ajisai_agent over one full-text CS paper."""
+    started = time.perf_counter()
+    store = LocalIndexStore(settings.db_path)
+    await store.init()
+
+    from ajisai.models.domain import Project
+
+    proj = Project(
+        project_id=f"qasper_{arm}_{paper_id[:8]}",
+        title=paper_title,
+        scope_id=f"eval:qasper:{arm}:{paper_id}",
+    )
+    await store.create_project(proj)
+
+    # Naive RAG uses flat character-window chunking without section awareness;
+    # Fixed Pipeline and Ajisai use Ajisai's section-aware parser & anchor index.
+    if arm == "naive_rag":
+        flat_raw = "\n\n".join(
+            f"{sec}\n" + "\n\n".join(paras) for sec, paras in sections
+        )
+        anchors: list[SourceAnchor] = []
+        for idx, piece in enumerate(_flat_chunk_text(flat_raw, chunk_chars=1200)):
+            anchors.append(
+                SourceAnchor(
+                    source_id=f"naive:{paper_id}:c{idx:04d}",
+                    project_id=proj.project_id,
+                    scope_id=proj.scope_id,
+                    kind="paper",
+                    doc_id=paper_id,
+                    doc_title=paper_title,
+                    section_path="FlatChunk",
+                    page_start=1,
+                    page_end=1,
+                    chunk_index=idx,
+                    text=piece,
+                    excerpt=piece[:200],
+                    content_sha256=f"{idx:08x}",
+                )
+            )
+    else:
+        md_text = f"# {paper_title}\n\n" + "\n\n".join(
+            f"## {sec}\n\n" + "\n\n".join(paras) for sec, paras in sections if paras
+        )
+        parsed = parse_text(md_text, title=paper_title, max_chunk_chars=1400)
+        anchors = build_source_anchors(
+            parsed,
+            project_id=proj.project_id,
+            scope_id=proj.scope_id,
+            kind="paper",
+            doc_id=paper_id,
+            doc_title=paper_title,
+        )
+
+    await store.upsert_anchors(anchors)
+    tool_calls = 1
+    ok_calls = 1
+    replan_count = 0
+
+    recalled = await store.search_anchors_fts(
+        proj.project_id, question, kind="paper", limit=top_k
+    )
+
+    if arm == "ajisai_agent":
+        # Ajisai expands query with focused sub-terms if top recall is thin or multi-faceted
+        try:
+            q_plan = await llm.structured_output(
+                [
+                    ChatMessage(
+                        role="system",
+                        content=(
+                            "Propose 1-2 short 3-6 keyword search queries (section names, metrics, method terms) "
+                            "to locate exact evidence passages in a CS research paper answering the question."
+                        ),
+                    ),
+                    ChatMessage(role="user", content=f"Paper: {paper_title}\nQuestion: {question}"),
+                ],
+                _QueryProposal,
+            )
+            merged: dict[str, SourceAnchor] = {}
+            for q in q_plan.queries[:2]:
+                tool_calls += 1
+                hits = await store.search_anchors_fts(
+                    proj.project_id, q, kind="paper", limit=top_k
+                )
+                ok_calls += 1
+                for h in hits:
+                    merged.setdefault(h.source_id, h)
+            for h in recalled:
+                merged.setdefault(h.source_id, h)
+            recalled = list(merged.values())[:top_k]
+            if q_plan.queries:
+                replan_count = 1
+        except Exception:
+            pass
+
+    evidence_block = "\n\n".join(
+        f"[{a.source_id}] (§{a.section_path}, p.{a.page_start})\n{a.text}"
+        for a in recalled
+    )
+
+    if arm == "naive_rag":
+        resp = await llm.chat(
+            [
+                ChatMessage(
+                    role="system",
+                    content="Answer the research question concisely based on the excerpts. Cite sources in brackets.",
+                ),
+                ChatMessage(
+                    role="user",
+                    content=f"Question: {question}\n\nExcerpts:\n{evidence_block}",
+                ),
+            ]
+        )
+        raw_cites = _BRACKET_CITE_RE.findall(resp.content)
+        citations = await store.resolve_citations(raw_cites)
+        answer_text = resp.content
+    else:
+        structured = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Answer the research question strictly from the provided source anchors. "
+                        "Populate `citation_ids` with exact `source_id` strings and cite inline as `[cite:<source_id>]`."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=f"Paper: {paper_title}\nQuestion: {question}\n\nAnchors:\n{evidence_block}",
+                ),
+            ],
+            _GroundedAnswer,
+        )
+        all_ids = [*structured.citation_ids, *_CITE_ID_RE.findall(structured.answer)]
+        citations = await store.resolve_citations(all_ids)
+        by_id = {c.source_id: c for c in citations}
+        answer_text = _CITE_ID_RE.sub(
+            lambda m: by_id[m.group(1)].formatted if m.group(1) in by_id else m.group(0),
+            structured.answer,
+        )
+
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return SynthesisOutcome(
+        answer_text=answer_text,
+        recalled_anchors=recalled,
+        citations=citations,
+        tool_calls=tool_calls,
+        successful_tool_calls=ok_calls,
+        replan_count=replan_count,
+        duration_ms=elapsed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. ScholarQA-CS End-to-End 3-Way Runners
+# ---------------------------------------------------------------------------
+
+
+async def run_scholarqa_arm(
+    *,
+    arm: str,
+    question: str,
+    service: AjisaiService,
+    max_papers: int = 3,
+) -> SynthesisOutcome:
+    """Run one ScholarQA-CS research synthesis question under `naive_rag`, `fixed_pipeline`, or `ajisai_agent`."""
+    started = time.perf_counter()
+    project = await service.create_project(
+        title=f"ScholarQA ({arm})",
+        description=question[:120],
+    )
+
+    if arm == "ajisai_agent":
+        req = ResearchTaskRequest(
+            task=question,
+            actions=["compare"],
+            max_papers=max_papers,
+            max_replan_rounds=1,
+            locale="en-US",
+        )
+        run = await service.run_research(project.project_id, req)
+        anchors = await service.local_index.list_anchors(
+            project.project_id, kind="paper", limit=40
+        )
+        answer_text = run.compare.markdown if run.compare else ""
+        return SynthesisOutcome(
+            answer_text=answer_text,
+            recalled_anchors=anchors,
+            citations=run.citations,
+            tool_calls=run.metrics.total_tool_calls,
+            successful_tool_calls=run.metrics.successful_tool_calls,
+            replan_count=run.metrics.replan_count,
+            duration_ms=run.metrics.duration_ms,
+            completed=(run.status == "completed" and bool(answer_text.strip())),
+            error=run.error,
+        )
+
+    if arm == "naive_rag":
+        # Single raw search + abstract-only free-form generation (no PDF parse, no anchor verification)
+        papers, _ = await service.search_aggregator.search(
+            question, max_results=max_papers, providers=["arxiv"]
+        )
+        abstracts_block = "\n\n".join(
+            f"[{p.paper_id}] {p.title} ({p.year})\n{p.abstract}" for p in papers
+        )
+        resp = await service.llm.chat(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Synthesize a literature review answer to the research question using the abstracts below. "
+                        "Include inline citations in brackets."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=f"Question: {question}\n\nAbstracts:\n{abstracts_block or '(none)'}",
+                ),
+            ]
+        )
+        # Check whether any bracket citations map to real stored anchors (naive_rag has no anchor table)
+        raw_cites = _BRACKET_CITE_RE.findall(resp.content)
+        citations = await service.local_index.resolve_citations(raw_cites)
+        elapsed = int((time.perf_counter() - started) * 1000)
+        return SynthesisOutcome(
+            answer_text=resp.content,
+            recalled_anchors=[],
+            citations=citations,
+            tool_calls=1,
+            successful_tool_calls=1 if papers else 0,
+            replan_count=0,
+            duration_ms=elapsed,
+            completed=bool(resp.content.strip()),
+        )
+
+    # `fixed_pipeline`: fixed 1-round search -> ingest top K -> recall -> generate (no planner / eval / replan)
+    registry = ToolRegistry()
+    ctx = ToolContext(
+        project_id=project.project_id,
+        scope_id=project.scope_id,
+        settings=service.settings,
+        local_index=service.local_index,
+        memory_bridge=service.memory_bridge,
+        search_aggregator=service.search_aggregator,
+        llm=service.llm,
+    )
+    tool_calls = 0
+    ok_calls = 0
+
+    tool_calls += 1
+    search_res = await registry.invoke("search_papers", ctx, query=question, max_results=max_papers)
+    if search_res.ok:
+        ok_calls += 1
+    papers_meta = search_res.data.get("papers", []) if search_res.ok else []
+
+    for item in papers_meta[:max_papers]:
+        tool_calls += 1
+        ing = await registry.invoke("download_and_ingest_paper", ctx, paper_id=item["paper_id"])
+        if ing.ok:
+            ok_calls += 1
+
+    tool_calls += 1
+    rec = await registry.invoke("recall_memory", ctx, query=question, kind="paper", limit=10)
+    if rec.ok:
+        ok_calls += 1
+
+    anchors = await service.local_index.search_anchors_fts(
+        project.project_id, question, kind="paper", limit=10
+    )
+    evidence_block = "\n\n".join(
+        f"[{a.source_id}] ({a.doc_title}, §{a.section_path}, p.{a.page_start})\n{a.text}"
+        for a in anchors
+    )
+    structured = await service.llm.structured_output(
+        [
+            ChatMessage(
+                role="system",
+                content=(
+                    "Write a structured literature synthesis answering the research question strictly from the "
+                    "provided anchors. Cite exact `source_id` strings in `citation_ids` and `[cite:<source_id>]`."
+                ),
+            ),
+            ChatMessage(
+                role="user",
+                content=f"Question: {question}\n\nAnchors:\n{evidence_block or '(none)'}",
+            ),
+        ],
+        _GroundedAnswer,
+    )
+    all_ids = [*structured.citation_ids, *_CITE_ID_RE.findall(structured.answer)]
+    citations = await service.local_index.resolve_citations(all_ids)
+    by_id = {c.source_id: c for c in citations}
+    answer_text = _CITE_ID_RE.sub(
+        lambda m: by_id[m.group(1)].formatted if m.group(1) in by_id else m.group(0),
+        structured.answer,
+    )
+    elapsed = int((time.perf_counter() - started) * 1000)
+    return SynthesisOutcome(
+        answer_text=answer_text,
+        recalled_anchors=anchors,
+        citations=citations,
+        tool_calls=tool_calls,
+        successful_tool_calls=ok_calls,
+        replan_count=0,
+        duration_ms=elapsed,
+        completed=bool(answer_text.strip()),
+    )
