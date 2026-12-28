@@ -21,7 +21,13 @@ from eval.datasets.citeme import load_citeme_cases
 from eval.datasets.qasper import load_qasper_cases
 from eval.datasets.scholarqa import load_scholarqa_cases
 from eval.plotting import render_suite_charts
-from eval.runners import _GroundedAnswer, _QueryProposal, _ReplanQueries
+from eval.runners import (
+    _AnchorRerank,
+    _EvidenceCheck,
+    _GroundedAnswer,
+    _QueryProposal,
+    _ReplanQueries,
+)
 from eval.schemas import ALCEClaimCheck, ALCEJudgeOutput
 
 T = TypeVar("T", bound=BaseModel)
@@ -67,6 +73,20 @@ class OfflineEvalLLM:
                     {"queries": ["Experiments Recall@5 prompt tokens", "Results fabricated citations"]}
                 )
             return schema.model_validate({"queries": ["interleaved reasoning acting agents"]})
+
+        if schema is _EvidenceCheck:
+            if "0.86" in joined or "41%" in joined or "99.9%" in joined or "0.0%" in joined:
+                return schema.model_validate({"sufficient": True, "missing_info": "", "rewritten_queries": []})
+            return schema.model_validate(
+                {
+                    "sufficient": False,
+                    "missing_info": "Missing quantitative results section.",
+                    "rewritten_queries": ["Experiments Recall@5 prompt tokens", "Results fabricated citations"],
+                }
+            )
+
+        if schema is _AnchorRerank:
+            return schema.model_validate({"ranked_source_ids": sids})
 
         if schema is _ReplanQueries:
             # Trigger replan when ReAct is not yet in round-1 candidates
@@ -237,6 +257,9 @@ async def test_citeme_qasper_and_scholarqa_3way_suites_and_charts(tmp_path: Path
     assert qasper_report.summaries["ajisai_agent"].metrics["section_attribution"] == 1.0
     assert qasper_report.summaries["ajisai_agent"].metrics["traceability"] == 1.0
     assert qasper_report.summaries["naive_rag"].metrics["traceability"] == 0.0
+    # Round-1 already retrieved the gold quantitative answer, so evidence gate skips replanning
+    qasper_agent_cases = [c for c in qasper_report.cases if c.arm == "ajisai_agent"]
+    assert qasper_agent_cases[0].replan_count == 0
 
     # Rendering the same answer with long titles and page numbers must not lower body F1.
     agent_case = next(case for case in qasper_report.cases if case.arm == "ajisai_agent")
@@ -322,3 +345,39 @@ async def test_citeme_arxiv_outage_is_not_a_retrieval_miss() -> None:
     miss = await run_citeme_naive_rag(excerpt="citation retrieval", search=search)
     assert not miss.ranked_papers
     assert miss.successful_tool_calls == 1
+
+
+async def test_qasper_replan_triggers_only_when_round1_misses_evidence(tmp_path: Path) -> None:
+    from eval.datasets.qasper import QasperCase
+
+    settings = Settings(data_dir=tmp_path / ".ajisai", powercontext_fail_open=True)
+    case = QasperCase(
+        case_id="qasper_miss_01",
+        paper_id="2501.00001",
+        paper_title="Evidence Gating Study",
+        sections=[
+            ("Introduction", ["Overview of our evaluation benchmark and study goals."]),
+            ("Discussion", ["Additional qualitative remarks without exact numbers."]),
+            ("Extra 1", ["Background topic alpha beta gamma."]),
+            ("Extra 2", ["Background topic delta epsilon zeta."]),
+            ("Extra 3", ["Background topic eta theta iota."]),
+            ("Data Sets", ["The corpus uses 41% fewer tokens and reaches 0.86 Recall@5."]),
+        ],
+        question="overview qualitative benchmark goals study remarks alpha beta gamma delta epsilon",
+        gold_answers=["It uses 41% fewer tokens and reaches 0.86 Recall@5."],
+        gold_evidences=["The corpus uses 41% fewer tokens and reaches 0.86 Recall@5."],
+        gold_sections=["Data Sets"],
+    )
+    report = await run_qasper_benchmark(
+        cases=[case],
+        dataset_source="test",
+        arms=["ajisai_agent"],
+        llm=OfflineEvalLLM(),
+        base_settings=settings,
+        top_k=3,
+    )
+    agent_res = report.cases[0]
+    assert agent_res.replan_count == 1
+    assert agent_res.metrics["replan_recovery"] == 1.0
+    assert agent_res.metrics["recall@5"] == 1.0
+    assert "Missing quantitative" in agent_res.details["replan_reason"]

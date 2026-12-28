@@ -267,6 +267,7 @@ class PowerContextBridge:
         limit: int = 10,
         kind: Literal["paper", "draft"] | None = None,
         doc_ids: list[str] | None = None,
+        extra_queries: list[str] | None = None,
     ) -> MemoryRecallBundle:
         """Recall context from PowerContext (`prepare_context` + `search_memory`) paired with local anchors."""
         budget = max_bytes or self._settings.prepared_context_max_bytes
@@ -338,13 +339,24 @@ class PowerContextBridge:
                     continue
                 anchors_by_id[sid] = anchor
 
-        local_matches = await self._local_index.search_anchors_fts(
-            project_id,
-            query,
-            kind=kind,
-            doc_ids=doc_ids,
-            limit=limit,
-        )
+        extras = [q.strip() for q in (extra_queries or []) if q.strip()]
+        if extras:
+            local_matches = await self._local_index.search_anchors_multi_rrf(
+                project_id,
+                [query, *extras],
+                kind=kind,
+                doc_ids=doc_ids,
+                limit=limit,
+                query_weights=[1.35, *([1.0] * len(extras))],
+            )
+        else:
+            local_matches = await self._local_index.search_anchors_fts(
+                project_id,
+                query,
+                kind=kind,
+                doc_ids=doc_ids,
+                limit=limit,
+            )
         for anchor in local_matches:
             if len(anchors_by_id) >= limit:
                 break

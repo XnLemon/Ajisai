@@ -79,6 +79,26 @@ async def run_qasper_benchmark(
                         "answer_f1_with_citations": best_token_f1(outcome.answer_text, case.gold_answers),
                         "traceability": trace_rate,
                     }
+                    details: dict[str, object] = {
+                        "paper_title": case.paper_title,
+                        "answer_body": body,
+                        "answer_with_citations": outcome.answer_text,
+                        "recalled_sections": [a.section_path for a in outcome.recalled_anchors],
+                        "gold_sections": case.gold_sections,
+                    }
+                    if outcome.round1_anchors:
+                        r1_scores = evidence_recall_at_k(
+                            outcome.round1_anchors, case.gold_evidences, ks=(5,)
+                        )
+                        metrics["replan_recovery"] = (
+                            1.0
+                            if outcome.replan_count > 0
+                            and rec_scores["recall@5"] > r1_scores["recall@5"]
+                            else 0.0
+                        )
+                        details["round1_recall@5"] = r1_scores["recall@5"]
+                        if outcome.replan_reason:
+                            details["replan_reason"] = outcome.replan_reason
                     res = CaseResult(
                         case_id=case.case_id,
                         arm=arm,
@@ -88,13 +108,7 @@ async def run_qasper_benchmark(
                         tool_calls=outcome.tool_calls,
                         successful_tool_calls=outcome.successful_tool_calls,
                         replan_count=outcome.replan_count,
-                        details={
-                            "paper_title": case.paper_title,
-                            "answer_body": body,
-                            "answer_with_citations": outcome.answer_text,
-                            "recalled_sections": [a.section_path for a in outcome.recalled_anchors],
-                            "gold_sections": case.gold_sections,
-                        },
+                        details=details,
                     )
                 except Exception as exc:
                     res = CaseResult(

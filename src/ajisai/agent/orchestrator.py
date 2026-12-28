@@ -327,9 +327,10 @@ class ResearchAgentOrchestrator:
             shared_bundle = await self._memory_bridge.recall(
                 project.project_id,
                 scope_id,
-                final_recall_query,
+                request.task,
                 kind="paper",
                 limit=16,
+                extra_queries=plan.search_queries[:3],
             )
             # Ensure every ingested paper contributes grounded anchors even if lexical overlap varies
             anchors_by_id = {a.source_id: a for a in shared_bundle.anchors}

@@ -151,6 +151,18 @@ def parse_markdown(
         if match:
             level = len(match.group(1))
             heading = match.group(2).strip()
+            is_doc_title = (
+                level == 1
+                and not sections
+                and not any(line_item.strip() for line_item in current_lines)
+                and not stack
+            )
+            if is_doc_title:
+                if inferred_title is None:
+                    inferred_title = heading
+                current_title = "Overview"
+                current_level = 1
+                continue
             if level == 1 and inferred_title is None:
                 inferred_title = heading
             flush_section()

@@ -45,6 +45,16 @@ class _GroundedAnswer(BaseModel):
     citation_ids: list[str] = Field(default_factory=list)
 
 
+class _EvidenceCheck(BaseModel):
+    sufficient: bool = False
+    missing_info: str = ""
+    rewritten_queries: list[str] = Field(default_factory=list)
+
+
+class _AnchorRerank(BaseModel):
+    ranked_source_ids: list[str] = Field(default_factory=list)
+
+
 @dataclass
 class PaperSearchOutcome:
     """Output of a CiteME-style paper discovery run under one arm."""
@@ -71,6 +81,8 @@ class SynthesisOutcome:
     duration_ms: int = 0
     completed: bool = True
     error: str | None = None
+    round1_anchors: list[SourceAnchor] = field(default_factory=list)
+    replan_reason: str = ""
 
 
 def _flat_chunk_text(text: str, *, chunk_chars: int = 1200) -> list[str]:
@@ -355,40 +367,95 @@ async def run_qasper_arm(
     tool_calls = 1
     ok_calls = 1
     replan_count = 0
-
-    recalled = await store.search_anchors_fts(
-        proj.project_id, question, kind="paper", limit=top_k
-    )
+    replan_reason = ""
+    round1_top: list[SourceAnchor] = []
 
     if arm == "ajisai_agent":
-        # Ajisai expands query with focused sub-terms if top recall is thin or multi-faceted
-        q_plan = await llm.structured_output(
+        pool_k = max(top_k * 2, 10)
+        round1_pool = await store.search_anchors_fts(
+            proj.project_id, question, kind="paper", limit=pool_k
+        )
+        round1_top = round1_pool[:top_k]
+
+        preview = "\n\n".join(
+            f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}" for a in round1_top
+        )
+        check = await llm.structured_output(
             [
                 ChatMessage(
                     role="system",
                     content=(
-                        "Propose 1-2 short 3-6 keyword search queries (section names, metrics, method terms) "
-                        "to locate exact evidence passages in a CS research paper answering the question."
+                        "Check whether the retrieved passages already contain the concrete factual details "
+                        "needed to answer the question. If yes, set `sufficient=true`. "
+                        "If not, set `sufficient=false`, explain briefly in `missing_info`, and propose "
+                        "1-2 concise 3-6 keyword `rewritten_queries` targeting missing sections or terms."
                     ),
                 ),
-                ChatMessage(role="user", content=f"Paper: {paper_title}\nQuestion: {question}"),
+                ChatMessage(
+                    role="user",
+                    content=f"Paper: {paper_title}\nQuestion: {question}\n\nPassages:\n{preview or '(none)'}",
+                ),
             ],
-            _QueryProposal,
+            _EvidenceCheck,
         )
-        merged: dict[str, SourceAnchor] = {}
-        for q in q_plan.queries[:2]:
-            tool_calls += 1
-            hits = await store.search_anchors_fts(
-                proj.project_id, q, kind="paper", limit=top_k
-            )
-            ok_calls += 1
-            for h in hits:
-                merged.setdefault(h.source_id, h)
-        for h in recalled:
-            merged.setdefault(h.source_id, h)
-        recalled = list(merged.values())[:top_k]
-        if q_plan.queries:
+        rewritten = [q.strip() for q in check.rewritten_queries if q.strip()][:2]
+        if not check.sufficient and rewritten:
             replan_count = 1
+            replan_reason = check.missing_info.strip()
+            tool_calls += len(rewritten)
+            ok_calls += len(rewritten)
+            candidate_pool = await store.search_anchors_multi_rrf(
+                proj.project_id,
+                [question, *rewritten],
+                kind="paper",
+                limit=pool_k,
+                per_query_limit=pool_k,
+                query_weights=[1.35, *([1.0] * len(rewritten))],
+            )
+        else:
+            candidate_pool = round1_pool
+
+        if len(candidate_pool) > 1:
+            rerank_preview = "\n\n".join(
+                f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}"
+                for a in candidate_pool[:pool_k]
+            )
+            reranked = await llm.structured_output(
+                [
+                    ChatMessage(
+                        role="system",
+                        content=(
+                            "Rank the candidate evidence passages from most directly answering the question "
+                            "to least relevant. Return exact `source_id` strings in `ranked_source_ids`."
+                        ),
+                    ),
+                    ChatMessage(
+                        role="user",
+                        content=(
+                            f"Paper: {paper_title}\nQuestion: {question}\n\n"
+                            f"Candidates:\n{rerank_preview}"
+                        ),
+                    ),
+                ],
+                _AnchorRerank,
+            )
+            by_id = {a.source_id: a for a in candidate_pool}
+            seen_ids: set[str] = set()
+            ordered: list[SourceAnchor] = []
+            for sid in reranked.ranked_source_ids:
+                if sid in by_id and sid not in seen_ids:
+                    ordered.append(by_id[sid])
+                    seen_ids.add(sid)
+            for a in candidate_pool:
+                if a.source_id not in seen_ids:
+                    ordered.append(a)
+            recalled = ordered[:top_k]
+        else:
+            recalled = candidate_pool[:top_k]
+    else:
+        recalled = await store.search_anchors_fts(
+            proj.project_id, question, kind="paper", limit=top_k
+        )
 
     if arm == "naive_rag":
         flat_block = "\n\n".join(
@@ -451,6 +518,8 @@ async def run_qasper_arm(
         successful_tool_calls=ok_calls,
         replan_count=replan_count,
         duration_ms=elapsed,
+        round1_anchors=round1_top,
+        replan_reason=replan_reason,
     )
 
 

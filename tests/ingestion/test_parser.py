@@ -37,6 +37,9 @@ Scoped retrieval isolates per-project evidence and cuts token overhead by 60%.
     assert all(a.source_id.startswith("ajisai:draft:draft_01:p1:") for a in anchors)
     assert any("60%" in a.text for a in anchors)
     assert "[Memory-Augmented Research Agents," in anchors[0].format_citation()
+    method_anchor = next(a for a in anchors if "scoped memory architecture" in a.text)
+    assert method_anchor.section_path == "2. Method"
+    assert method_anchor.format_citation().count("Memory-Augmented Research Agents") == 1
 
 
 def test_parse_plain_text_detects_numbered_sections() -> None:

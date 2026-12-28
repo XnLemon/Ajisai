@@ -67,7 +67,9 @@ _LOW_VALUE_SECTION_RE = re.compile(
 _CORE_SECTION_RE = re.compile(
     r"\b(?:abstract|introduction|related work|background|method(?:ology)?|approach|"
     r"architecture|framework|system|design|experiments?|evaluation|results?|ablation|"
-    r"analysis|discussion|conclusions?)\b|摘要|引言|相关工作|方法|实验|结果|讨论|结论",
+    r"analysis|discussion|conclusions?|data(?:sets?)?|corpus|models?|networks?|setup|"
+    r"implementation|tasks?|benchmarks?|metrics?|findings?)\b|"
+    r"摘要|引言|相关工作|方法|实验|结果|讨论|结论|数据集|语料|模型|基准",
     re.IGNORECASE,
 )
 
@@ -631,7 +633,7 @@ class LocalIndexStore:
         async with self._connect() as conn:
             if fts_query:
                 sql = """
-                    SELECT a.*, bm25(anchors_fts) AS rank_score
+                    SELECT a.*, bm25(anchors_fts, 0.0, 0.0, 0.5, 1.5, 1.0) AS rank_score
                     FROM anchors_fts f
                     JOIN anchors a ON a.source_id = f.source_id
                     WHERE f.anchors_fts MATCH ? AND a.project_id = ?
@@ -644,7 +646,7 @@ class LocalIndexStore:
                     placeholders = ",".join("?" for _ in doc_ids)
                     sql += f" AND a.doc_id IN ({placeholders})"
                     params.extend(doc_ids)
-                sql += " ORDER BY bm25(anchors_fts) LIMIT ?"
+                sql += " ORDER BY bm25(anchors_fts, 0.0, 0.0, 0.5, 1.5, 1.0) LIMIT ?"
                 params.append(pool_limit)
                 cur = await conn.execute(sql, params)
                 rows = await cur.fetchall()
@@ -673,6 +675,78 @@ class LocalIndexStore:
         anchors = [self._row_to_anchor(r) for r in rows]
         anchors.sort(key=lambda a: (_section_rank_adjustment(a.section_path), a.chunk_index))
         return anchors[:limit]
+
+    async def search_anchors_multi_rrf(
+        self,
+        project_id: str,
+        queries: list[str],
+        *,
+        kind: Literal["paper", "draft"] | None = None,
+        doc_ids: list[str] | None = None,
+        limit: int = 12,
+        per_query_limit: int = 12,
+        query_weights: list[float] | None = None,
+        rrf_k: float = 40.0,
+    ) -> list[SourceAnchor]:
+        """Fuse ranked FTS hits across multiple queries with weighted Reciprocal Rank Fusion."""
+        weighted_queries: list[tuple[str, float]] = []
+        for idx, raw_q in enumerate(queries):
+            cleaned = raw_q.strip()
+            if not cleaned:
+                continue
+            weight = (
+                float(query_weights[idx])
+                if query_weights is not None and idx < len(query_weights)
+                else 1.0
+            )
+            weighted_queries.append((cleaned, weight))
+
+        if not weighted_queries:
+            return await self.search_anchors_fts(
+                project_id, "", kind=kind, doc_ids=doc_ids, limit=limit
+            )
+        if len(weighted_queries) == 1:
+            return await self.search_anchors_fts(
+                project_id, weighted_queries[0][0], kind=kind, doc_ids=doc_ids, limit=limit
+            )
+
+        fetch_limit = max(per_query_limit, limit)
+        rrf_scores: dict[str, float] = {}
+        anchors_by_id: dict[str, SourceAnchor] = {}
+
+        for query_text, weight in weighted_queries:
+            hits = await self.search_anchors_fts(
+                project_id, query_text, kind=kind, doc_ids=doc_ids, limit=fetch_limit
+            )
+            seen_in_query: set[str] = set()
+            for rank_idx, anchor in enumerate(hits, start=1):
+                sid = anchor.source_id
+                if sid in seen_in_query:
+                    continue
+                seen_in_query.add(sid)
+                anchors_by_id[sid] = anchor
+                rrf_scores[sid] = rrf_scores.get(sid, 0.0) + weight / (rrf_k + rank_idx)
+
+        def _section_rrf_factor(section_path: str) -> float:
+            adj = _section_rank_adjustment(section_path)
+            if adj >= 5.0:
+                return 0.25
+            if adj > 0.0:
+                return 0.8
+            if adj < 0.0:
+                return 1.1
+            return 1.0
+
+        ordered = sorted(
+            anchors_by_id.values(),
+            key=lambda a: (
+                rrf_scores[a.source_id] * _section_rrf_factor(a.section_path),
+                -_section_rank_adjustment(a.section_path),
+                -a.chunk_index,
+            ),
+            reverse=True,
+        )
+        return ordered[:limit]
 
     async def resolve_citations(self, source_ids: list[str]) -> list[ResolvedCitation]:
         """Deterministically resolve citation IDs against verified local anchors."""

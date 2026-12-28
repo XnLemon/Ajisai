@@ -137,3 +137,40 @@ async def test_section_aware_fts_downranks_references_and_appendix(tmp_path: Pat
     assert len(ranked) == 3
     assert "3. Method" in ranked[0].section_path
     assert "References" in ranked[-1].section_path or "Appendix" in ranked[-1].section_path
+
+
+async def test_multi_rrf_preserves_original_query_and_boosts_data_sections(tmp_path: Path) -> None:
+    store = LocalIndexStore(tmp_path / "rrf.db")
+    await store.init()
+    project = Project(project_id="proj_rrf", title="RRF Rank", scope_id="scope_rrf")
+    await store.create_project(project)
+
+    parsed = parse_markdown(
+        "# Dogmatism Study\n\n"
+        "## Data Sets\n"
+        "We collect Reddit posts on guns, LGBT issues, abortion, and climate change.\n\n"
+        "## References\n"
+        "Prior survey on Reddit posts and crowd annotations dataset.\n\n"
+        "## Appendix A Extra\n"
+        "Miscellaneous appendix table with crowd annotations and ablation notes.\n\n"
+        "## Related Work\n"
+        "Earlier research discusses crowd annotations in social media.\n\n"
+        "## Models\n"
+        "Our neural classifier predicts dogmatic language across topics.\n"
+    )
+    anchors = build_source_anchors(
+        parsed, project_id="proj_rrf", scope_id="scope_rrf", kind="paper", doc_id="arxiv:2601.2"
+    )
+    await store.upsert_anchors(anchors)
+
+    # Even when expanded queries focus on unrelated distractors, the weighted original query stays on top
+    fused = await store.search_anchors_multi_rrf(
+        "proj_rrf",
+        ["Reddit posts guns abortion climate change", "crowd annotations", "neural classifier"],
+        kind="paper",
+        limit=3,
+        query_weights=[1.35, 1.0, 1.0],
+    )
+    assert len(fused) == 3
+    assert fused[0].section_path == "Data Sets"
+    assert all("References" not in a.section_path and "Appendix" not in a.section_path for a in fused)
