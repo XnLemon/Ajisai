@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -12,6 +11,13 @@ from typing import Any, Literal
 
 import aiosqlite
 
+from ajisai.memory.fts_ranking import (
+    FTS_STOPWORDS,
+    fuse_rrf_anchors,
+    section_rank_adjustment,
+    to_fts_query,
+)
+from ajisai.memory.schema import LOCAL_INDEX_SCHEMA_SQL
 from ajisai.models.agent import ResearchRunResult, TraceEvent
 from ajisai.models.domain import (
     DraftDocument,
@@ -23,93 +29,10 @@ from ajisai.models.domain import (
     utc_now,
 )
 
-_FTS_ASCII_RE = re.compile(r"[A-Za-z0-9_]{2,}")
-_FTS_CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
-_FTS_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "from",
-        "that",
-        "this",
-        "into",
-        "over",
-        "under",
-        "using",
-        "based",
-        "via",
-        "are",
-        "was",
-        "were",
-        "have",
-        "has",
-        "its",
-        "our",
-        "their",
-        "not",
-        "can",
-        "will",
-        "more",
-        "than",
-        "such",
-        "also",
-    }
-)
-
-
-_LOW_VALUE_SECTION_RE = re.compile(
-    r"\b(?:references?|bibliography|acknowledg(?:e)?ments?|appendix|ethics|broader impact|"
-    r"checklist|supplementary|reproducibility)\b|参考文献|致谢|附录",
-    re.IGNORECASE,
-)
-_CORE_SECTION_RE = re.compile(
-    r"\b(?:abstract|introduction|related work|background|method(?:ology)?|approach|"
-    r"architecture|framework|system|design|experiments?|evaluation|results?|ablation|"
-    r"analysis|discussion|conclusions?|data(?:sets?)?|corpus|models?|networks?|setup|"
-    r"implementation|tasks?|benchmarks?|metrics?|findings?)\b|"
-    r"摘要|引言|相关工作|方法|实验|结果|讨论|结论|数据集|语料|模型|基准",
-    re.IGNORECASE,
-)
-
-
-def _section_rank_adjustment(section_path: str) -> float:
-    """Adjust SQLite BM25 score (more negative = better) to prefer core academic sections."""
-    low = section_path.strip().lower()
-    if _LOW_VALUE_SECTION_RE.search(low):
-        return 10.0
-    if low == "front matter":
-        return 1.5
-    if _CORE_SECTION_RE.search(low):
-        return -2.0
-    return 0.0
-
-
-def _to_fts_query(raw: str) -> str:
-    """Build a balanced bilingual FTS5 query so Chinese tasks still match English paper anchors."""
-    seen: set[str] = set()
-    ascii_terms: list[str] = []
-    for tok in _FTS_ASCII_RE.findall(raw):
-        low = tok.lower()
-        if low in _FTS_STOPWORDS or low in seen:
-            continue
-        seen.add(low)
-        ascii_terms.append(f'"{tok}"')
-        if len(ascii_terms) >= 18:
-            break
-
-    cjk_terms: list[str] = []
-    for tok in _FTS_CJK_RE.findall(raw):
-        if tok in seen:
-            continue
-        seen.add(tok)
-        cjk_terms.append(f'"{tok}"')
-        if len(cjk_terms) >= 8:
-            break
-
-    combined = [*ascii_terms, *cjk_terms]
-    return " OR ".join(combined)
+# Re-exported for internal modules (e.g. ajisai.memory.selection)
+_FTS_STOPWORDS = FTS_STOPWORDS
+_section_rank_adjustment = section_rank_adjustment
+_to_fts_query = to_fts_query
 
 
 class LocalIndexStore:
@@ -133,111 +56,7 @@ class LocalIndexStore:
 
     async def init(self) -> None:
         async with self._connect() as conn:
-            await conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS projects (
-                    project_id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    description TEXT NOT NULL DEFAULT '',
-                    scope_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS drafts (
-                    draft_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
-                    title TEXT NOT NULL,
-                    source_path TEXT,
-                    format TEXT NOT NULL,
-                    raw_text TEXT NOT NULL,
-                    sections_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS papers (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
-                    paper_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    authors_json TEXT NOT NULL,
-                    year INTEGER,
-                    venue TEXT,
-                    abstract TEXT NOT NULL DEFAULT '',
-                    doi TEXT,
-                    arxiv_id TEXT,
-                    openalex_id TEXT,
-                    s2_paper_id TEXT,
-                    url TEXT,
-                    pdf_url TEXT,
-                    citation_count INTEGER,
-                    source_provider TEXT NOT NULL DEFAULT 'unknown',
-                    local_pdf_path TEXT,
-                    ingested INTEGER NOT NULL DEFAULT 0,
-                    anchor_count INTEGER NOT NULL DEFAULT 0,
-                    metadata_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, paper_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS anchors (
-                    source_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
-                    scope_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    doc_id TEXT NOT NULL,
-                    doc_title TEXT NOT NULL,
-                    section_path TEXT NOT NULL,
-                    page_start INTEGER NOT NULL,
-                    page_end INTEGER NOT NULL,
-                    chunk_index INTEGER NOT NULL,
-                    bbox_json TEXT,
-                    text TEXT NOT NULL,
-                    excerpt TEXT NOT NULL,
-                    content_sha256 TEXT NOT NULL,
-                    synced_to_powercontext INTEGER NOT NULL DEFAULT 0,
-                    powercontext_ref TEXT,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_anchors_project_doc
-                    ON anchors(project_id, doc_id, chunk_index);
-                CREATE INDEX IF NOT EXISTS idx_anchors_project_kind
-                    ON anchors(project_id, kind);
-
-                CREATE VIRTUAL TABLE IF NOT EXISTS anchors_fts USING fts5(
-                    source_id UNINDEXED,
-                    project_id UNINDEXED,
-                    doc_title,
-                    section_path,
-                    text
-                );
-
-                CREATE TABLE IF NOT EXISTS runs (
-                    run_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
-                    draft_id TEXT,
-                    task TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    result_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    completed_at TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS trace_events (
-                    event_id TEXT PRIMARY KEY,
-                    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
-                    project_id TEXT NOT NULL,
-                    seq INTEGER NOT NULL,
-                    event_type TEXT NOT NULL,
-                    timestamp TEXT NOT NULL,
-                    payload_json TEXT NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_trace_events_run_seq
-                    ON trace_events(run_id, seq);
-                """
-            )
+            await conn.executescript(LOCAL_INDEX_SCHEMA_SQL)
             await conn.commit()
 
     # --- Projects ---
@@ -716,42 +535,13 @@ class LocalIndexStore:
             )
 
         fetch_limit = max(per_query_limit, limit)
-        rrf_scores: dict[str, float] = {}
-        anchors_by_id: dict[str, SourceAnchor] = {}
-
+        weighted_hits: list[tuple[list[SourceAnchor], float]] = []
         for query_text, weight in weighted_queries:
             hits = await self.search_anchors_fts(
                 project_id, query_text, kind=kind, doc_ids=doc_ids, limit=fetch_limit, fallback=fallback
             )
-            seen_in_query: set[str] = set()
-            for rank_idx, anchor in enumerate(hits, start=1):
-                sid = anchor.source_id
-                if sid in seen_in_query:
-                    continue
-                seen_in_query.add(sid)
-                anchors_by_id[sid] = anchor
-                rrf_scores[sid] = rrf_scores.get(sid, 0.0) + weight / (rrf_k + rank_idx)
-
-        def _section_rrf_factor(section_path: str) -> float:
-            adj = _section_rank_adjustment(section_path)
-            if adj >= 5.0:
-                return 0.25
-            if adj > 0.0:
-                return 0.8
-            if adj < 0.0:
-                return 1.1
-            return 1.0
-
-        ordered = sorted(
-            anchors_by_id.values(),
-            key=lambda a: (
-                rrf_scores[a.source_id] * _section_rrf_factor(a.section_path),
-                -_section_rank_adjustment(a.section_path),
-                -a.chunk_index,
-            ),
-            reverse=True,
-        )
-        return ordered[:limit]
+            weighted_hits.append((hits, weight))
+        return fuse_rrf_anchors(weighted_hits, rrf_k=rrf_k, limit=limit)
 
     async def resolve_citations(self, source_ids: list[str]) -> list[ResolvedCitation]:
         """Deterministically resolve citation IDs against verified local anchors."""
