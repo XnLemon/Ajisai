@@ -70,6 +70,7 @@ interface InspectorDrawerProps {
   onSaveRevisedDraft: () => Promise<void>;
   onSearchPapers: (query: string) => Promise<PaperRecord[]>;
   onIngestPaper: (paperId: string) => Promise<void>;
+  onImportLocalPaper: () => Promise<void>;
   onPreviewPaperPdf: (paper: PaperRecord, page?: number) => void;
   onPreviewDraftPdf: (draft: DraftDocument, page?: number) => void;
   onPreviewCitationPdf: (citation: ResolvedCitation) => void;
@@ -115,6 +116,7 @@ export function InspectorDrawer({
   onSaveRevisedDraft,
   onSearchPapers,
   onIngestPaper,
+  onImportLocalPaper,
   onPreviewPaperPdf,
   onPreviewDraftPdf,
   onPreviewCitationPdf,
@@ -579,11 +581,26 @@ export function InspectorDrawer({
         {/* PAPERS / REFERENCES VIEW */}
         {state.mode === "papers" && (
           <div className="space-y-4">
-            <div className="border-b border-hairline pb-3">
-              <h2 className="font-editorial text-[18px] font-medium text-ink">参考文献</h2>
-              <p className="mt-0.5 text-[12px] text-ink-3">
-                管理当前工作区已入库文献，或检索 arXiv / OpenAlex / S2 补充入库
-              </p>
+            <div className="flex items-start justify-between gap-2 border-b border-hairline pb-3">
+              <div>
+                <h2 className="font-editorial text-[18px] font-medium text-ink">参考文献</h2>
+                <p className="mt-0.5 text-[12px] text-ink-3">
+                  管理当前工作区已入库文献，或检索 arXiv / OpenAlex / S2 补充入库
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaperError(null);
+                  onImportLocalPaper().catch((err) => {
+                    setPaperError(err instanceof Error ? err.message : "导入失败");
+                  });
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-paper px-2.5 py-1 text-[11.5px] font-medium text-ink transition hover:border-ink/40"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                本地文献
+              </button>
             </div>
 
             <form onSubmit={handleSearchSubmit} className="flex gap-1.5">
@@ -721,11 +738,36 @@ export function InspectorDrawer({
             <div className="border-b border-hairline pb-3">
               <h2 className="font-editorial text-[18px] font-medium text-ink">思考轨迹</h2>
               {run?.metrics && (
-                <p className="font-mono-meta mt-1 text-[11.5px] text-ink-3">
-                  {(run.metrics.duration_ms / 1000).toFixed(1)}s · {run.metrics.papers_ingested} 篇入库 ·
-                  重规划 {run.metrics.replan_count} 次 · 核验{" "}
-                  {Math.round(run.metrics.traceability_rate * 100)}%
-                </p>
+                <>
+                  <p className="font-mono-meta mt-1 text-[11.5px] text-ink-3">
+                    {(run.metrics.duration_ms / 1000).toFixed(1)}s · {run.metrics.papers_ingested} 篇入库 ·
+                    重规划 {run.metrics.replan_count} 次 · 核验{" "}
+                    {Math.round(run.metrics.traceability_rate * 100)}%
+                  </p>
+                  {((run.metrics.llm_ms ?? 0) > 0 ||
+                    (run.metrics.search_io_ms ?? 0) > 0 ||
+                    (run.metrics.pdf_ingest_ms ?? 0) > 0 ||
+                    (run.metrics.memory_ms ?? 0) > 0) && (
+                    <p className="font-mono-meta mt-0.5 text-[10.5px] text-ink-3">
+                      {[
+                        (run.metrics.llm_ms ?? 0) > 0
+                          ? `LLM ${((run.metrics.llm_ms ?? 0) / 1000).toFixed(1)}s`
+                          : null,
+                        (run.metrics.search_io_ms ?? 0) > 0
+                          ? `检索 ${((run.metrics.search_io_ms ?? 0) / 1000).toFixed(1)}s`
+                          : null,
+                        (run.metrics.pdf_ingest_ms ?? 0) > 0
+                          ? `解析 ${((run.metrics.pdf_ingest_ms ?? 0) / 1000).toFixed(1)}s`
+                          : null,
+                        (run.metrics.memory_ms ?? 0) > 0
+                          ? `记忆 ${((run.metrics.memory_ms ?? 0) / 1000).toFixed(1)}s`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+                </>
               )}
             </div>
 

@@ -185,6 +185,19 @@ export class AjisaiApiClient {
     );
   }
 
+  async importLocalPaperFile(
+    projectId: string,
+    payload: { file_path: string; title?: string },
+  ): Promise<{ paper: PaperRecord; sync: IngestSyncResult }> {
+    return requestJson<{ paper: PaperRecord; sync: IngestSyncResult }>(
+      `${this.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/papers/import-file`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
   getPaperFileUrl(projectId: string, paperId: string, page?: number): string {
     const hash = page && page > 0 ? `#page=${page}` : "";
     return `${this.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/paper-file/${encodeURIComponent(paperId)}${hash}`;

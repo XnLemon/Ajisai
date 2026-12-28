@@ -138,6 +138,7 @@ export default function App() {
     "augment",
     "compare",
   ]);
+  const [extractEvidence, setExtractEvidence] = useState(false);
   const [focusedSection, setFocusedSection] = useState<string | null>(null);
   const [acceptedEdits, setAcceptedEdits] = useState<Record<string, RewriteEdit>>({});
 
@@ -473,6 +474,30 @@ export default function App() {
     setPapers(updated);
   };
 
+  const handleImportLocalPaper = async () => {
+    if (demoMode) {
+      throw new Error("当前为演示模式，请启动 Ajisai 后端服务后在桌面端导入本地参考文献。");
+    }
+    if (!isTauriRuntime()) {
+      throw new Error("本地参考文献文件直连导入需在 Tauri 桌面端中使用。");
+    }
+    const filePath = await pickLocalPaperFile();
+    if (!filePath) return;
+    let projectId = activeProjectId;
+    if (!projectId) {
+      const created = await api.createProject("默认工作区");
+      setProjects([created]);
+      setActiveProjectId(created.project_id);
+      projectId = created.project_id;
+    }
+    const { paper } = await api.importLocalPaperFile(projectId, { file_path: filePath });
+    const updated = await api.listPapers(projectId);
+    setPapers(updated);
+    if (paper.local_pdf_path) {
+      handlePreviewPaperPdf(paper, 1);
+    }
+  };
+
   const handlePickOrImportFile = async () => {
     if (isTauriRuntime() && !demoMode) {
       const path = await pickLocalPaperFile();
@@ -633,6 +658,7 @@ export default function App() {
         max_papers: 5,
         max_replan_rounds: 2,
         locale: "zh-CN",
+        extract_evidence: extractEvidence,
       });
 
       setTurns((prev) =>
@@ -1004,6 +1030,8 @@ export default function App() {
         onOpenModelSettings={() => setModelSettingsOpen(true)}
         onQuickConnectMagpie={(gw) => void handleQuickConnectMagpie(gw)}
         onDismissMagpieBanner={() => setMagpieBannerDismissed(true)}
+        extractEvidence={extractEvidence}
+        onToggleExtractEvidence={() => setExtractEvidence((v) => !v)}
         onQuestionChange={setQuestion}
         onToggleAction={toggleAction}
         onSubmit={(override) => void handleSubmit(override)}
@@ -1057,6 +1085,7 @@ export default function App() {
           onSaveRevisedDraft={handleSaveRevisedDraft}
           onSearchPapers={handleSearchPapers}
           onIngestPaper={handleIngestPaper}
+          onImportLocalPaper={handleImportLocalPaper}
           onPreviewPaperPdf={handlePreviewPaperPdf}
           onPreviewDraftPdf={handlePreviewDraftPdf}
           onPreviewCitationPdf={handlePreviewCitationPdf}

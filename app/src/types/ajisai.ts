@@ -167,6 +167,12 @@ export interface RunMetrics {
   traceability_rate: number;
   memory_backend: string;
   duration_ms: number;
+  llm_ms?: number;
+  search_io_ms?: number;
+  pdf_ingest_ms?: number;
+  memory_ms?: number;
+  replan_new_papers?: number;
+  replan_new_anchors?: number;
 }
 
 export interface ResearchRunResult {
@@ -196,6 +202,7 @@ export interface ResearchTaskRequest {
   max_papers?: number;
   max_replan_rounds?: number;
   locale?: "zh-CN" | "en-US";
+  extract_evidence?: boolean;
 }
 
 export interface PaperRecord {

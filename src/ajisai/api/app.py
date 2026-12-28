@@ -35,6 +35,11 @@ class ImportDraftFileRequest(BaseModel):
     title: str | None = None
 
 
+class ImportPaperFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1)
+    title: str | None = None
+
+
 class DirectSearchRequest(BaseModel):
     query: str = Field(..., min_length=1)
     max_results: int = Field(default=6, ge=1, le=20)
@@ -255,6 +260,25 @@ def create_app(
         if not res.ok:
             raise HTTPException(status_code=400, detail=res.error or "Ingestion failed")
         return res.data
+
+    @app.post("/v1/projects/{project_id}/papers/import-file")
+    async def import_local_paper_file(
+        project_id: str, req: ImportPaperFileRequest
+    ) -> dict[str, Any]:
+        if not Path(req.file_path).is_file():
+            raise HTTPException(status_code=400, detail="File not found")
+        try:
+            paper, sync = await svc.ingest_local_paper(
+                project_id,
+                file_path=req.file_path,
+                title=req.title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "paper": paper.model_dump(mode="json"),
+            "sync": sync.model_dump(mode="json"),
+        }
 
     @app.get("/v1/projects/{project_id}/anchors/{source_id:path}")
     async def get_anchor(project_id: str, source_id: str) -> dict[str, Any]:

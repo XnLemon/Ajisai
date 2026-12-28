@@ -59,6 +59,8 @@ interface ChatStageProps {
   onOpenModelSettings: () => void;
   onQuickConnectMagpie: (gw: LocalGatewayInfo) => void;
   onDismissMagpieBanner: () => void;
+  extractEvidence: boolean;
+  onToggleExtractEvidence: () => void;
 }
 
 const ACTION_OPTIONS: Array<{ id: WorkflowAction; label: string }> = [
@@ -128,6 +130,8 @@ export function ChatStage({
   onOpenModelSettings,
   onQuickConnectMagpie,
   onDismissMagpieBanner,
+  extractEvidence,
+  onToggleExtractEvidence,
 }: ChatStageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [webDragOver, setWebDragOver] = useState(false);
@@ -660,6 +664,21 @@ export function ChatStage({
                   );
                 })}
               </div>
+
+              <span className="mx-0.5 hidden h-3.5 w-px bg-hairline sm:inline-block" />
+
+              <button
+                type="button"
+                onClick={onToggleExtractEvidence}
+                title="开启后先逐条抽取结构化原文证据，精度更高"
+                className={`shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium transition ${
+                  extractEvidence
+                    ? "bg-sunbeam-tint text-sunbeam-ink"
+                    : "text-ink-3 hover:bg-chrome hover:text-ink"
+                }`}
+              >
+                证据抽取
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5">

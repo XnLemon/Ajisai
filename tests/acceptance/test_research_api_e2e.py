@@ -409,6 +409,23 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         assert draft_file_resp.status_code == 200
         assert draft_file_resp.headers["content-type"].startswith("application/pdf")
 
+        # 10. Local reference paper file import endpoint
+        missing_paper_import = await client.post(
+            f"/v1/projects/{project_id}/papers/import-file",
+            json={"file_path": str(tmp_path / "missing_ref.md")},
+        )
+        assert missing_paper_import.status_code == 400
+
+        ref_md = tmp_path / "ref_paper.md"
+        ref_md.write_text("# Ref Paper\n\n## Method\nGrounded evidence extraction.\n", encoding="utf-8")
+        ref_import_resp = await client.post(
+            f"/v1/projects/{project_id}/papers/import-file",
+            json={"file_path": str(ref_md), "title": "Ref Paper"},
+        )
+        assert ref_import_resp.status_code == 200
+        assert ref_import_resp.json()["paper"]["title"] == "Ref Paper"
+        assert ref_import_resp.json()["paper"]["ingested"] is True
+
 
 async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> None:
     import respx
