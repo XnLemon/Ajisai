@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
@@ -26,6 +27,11 @@ class UploadDraftRequest(BaseModel):
     title: str | None = None
     content: str = Field(..., min_length=1)
     format: Literal["markdown", "text"] = "markdown"
+
+
+class ImportDraftFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1)
+    title: str | None = None
 
 
 class DirectSearchRequest(BaseModel):
@@ -104,6 +110,23 @@ def create_app(
                 title=req.title,
                 content=req.content,
                 fmt=req.format,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "draft": draft.model_dump(mode="json"),
+            "sync": sync.model_dump(mode="json"),
+        }
+
+    @app.post("/v1/projects/{project_id}/drafts/import-file")
+    async def import_draft_file(project_id: str, req: ImportDraftFileRequest) -> dict[str, Any]:
+        if not Path(req.file_path).is_file():
+            raise HTTPException(status_code=400, detail="File not found")
+        try:
+            draft, sync = await svc.ingest_draft(
+                project_id,
+                file_path=req.file_path,
+                title=req.title,
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -199,6 +222,14 @@ def create_app(
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return run.model_dump(mode="json")
+
+    @app.get("/v1/runs/{run_id}/trace")
+    async def get_run_trace(run_id: str) -> dict[str, Any]:
+        run = await svc.local_index.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        events = await svc.local_index.list_trace_events(run_id, after_seq=0)
+        return {"events": [e.model_dump(mode="json") for e in events]}
 
     @app.get("/v1/runs/{run_id}/events")
     async def stream_run_events(

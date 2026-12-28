@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+:root {
+  /* Sunbeam-inspired: Warm ink on paper, one yellow, flat chrome and raised layers */
+  --paper: #FAF8F4;
+  --chrome: #F3F0E9;
+  --stone: #EFECE4;
+  --raised: #FFFFFF;
+
+  --ink: #1C1917;
+  --ink-secondary: #57534E;
+  --ink-tertiary: #8A837A;
+  --hairline: #E7E2D8;
+
+  --sunbeam: #E5A00D;
+  --sunbeam-tint: #FEF7E0;
+  --sunbeam-ink: #713F12;
+
+  --moss: #2B6E5B;
+  --moss-tint: #ECF5F1;
+
+  --rust: #B4532A;
+  --rust-tint: #FDF2EC;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.font-editorial {
+  font-family: "Iowan Old Style", "Charter", "Songti SC", "STSong", "Noto Serif SC",
+    Georgia, serif;
+}
+
+.font-mono-meta {
+  font-family: "SFMono-Regular", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Two materials, one rule: flat chrome/paper vs raised floating layers */
+.surface-raised {
+  background: var(--raised);
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  box-shadow:
+    0 1px 2px rgba(28, 25, 23, 0.04),
+    0 8px 24px rgba(28, 25, 23, 0.05);
+}
+
+/* Always-visible keyboard focus */
+:focus-visible {
+  outline: 2px solid var(--sunbeam);
+  outline-offset: 2px;
+}
+
+textarea:focus-visible,
+input:focus-visible {
+  outline: none;
+}
+
+/* Subtle warm scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D8D1C5;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #BDB4A5;
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-soft {
+    animation: none;
+  }
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

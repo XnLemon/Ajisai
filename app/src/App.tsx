@@ -1,0 +1,717 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChatStage } from "./components/ChatStage.tsx";
+import {
+  InspectorDrawer,
+  type InspectorMode,
+  type InspectorState,
+} from "./components/InspectorDrawer.tsx";
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar.tsx";
+import { AjisaiApiClient, subscribeRunEvents } from "./lib/api.ts";
+import {
+  DEMO_DRAFT,
+  DEMO_PAPERS,
+  DEMO_PROJECT,
+  mergeDraftWithEdits,
+  parseMarkdownDraftClient,
+  runDemoResearch,
+  searchDemoPapers,
+} from "./lib/demoData.ts";
+import { isTauriRuntime, pickLocalPaperFile, subscribeNativeFileDrop } from "./lib/tauri.ts";
+import type {
+  ChatTurn,
+  DraftDocument,
+  HealthStatus,
+  IngestSyncResult,
+  PaperRecord,
+  Project,
+  ResearchRunResult,
+  ResolvedCitation,
+  RewriteEdit,
+  WorkflowAction,
+} from "./types/ajisai.ts";
+
+const DEFAULT_API_URL = "http://127.0.0.1:8100";
+const STORAGE_KEY_API = "ajisai_api_base_url";
+
+export default function App() {
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_API) || DEFAULT_API_URL;
+    } catch {
+      return DEFAULT_API_URL;
+    }
+  });
+  const api = useMemo(() => new AjisaiApiClient(apiBaseUrl), [apiBaseUrl]);
+
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
+
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftDocument[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [papers, setPapers] = useState<PaperRecord[]>([]);
+  const [syncMap, setSyncMap] = useState<Record<string, IngestSyncResult>>({});
+  const [runs, setRuns] = useState<ResearchRunResult[]>([]);
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+
+  // Default pure 2-pane (Workspace + Chat); 3rd pane opens on demand only
+  const [inspector, setInspector] = useState<InspectorState | null>(null);
+
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+
+  const [question, setQuestion] = useState("");
+  const [selectedActions, setSelectedActions] = useState<WorkflowAction[]>([
+    "rewrite",
+    "augment",
+    "compare",
+  ]);
+  const [focusedSection, setFocusedSection] = useState<string | null>(null);
+  const [acceptedEdits, setAcceptedEdits] = useState<Record<string, RewriteEdit>>({});
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+
+  const streamCleanupRef = useRef<(() => void) | null>(null);
+  const demoCancelRef = useRef(false);
+
+  const activeDraft = drafts.find((d) => d.draft_id === activeDraftId) ?? null;
+  const inspectedTurn =
+    (inspector?.turnId ? turns.find((t) => t.turn_id === inspector.turnId) : null) ??
+    turns[turns.length - 1] ??
+    null;
+
+  const stopActiveStream = useCallback(() => {
+    demoCancelRef.current = true;
+    if (streamCleanupRef.current) {
+      streamCleanupRef.current();
+      streamCleanupRef.current = null;
+    }
+  }, []);
+
+  const activateDemoMode = useCallback(() => {
+    stopActiveStream();
+    setDemoMode(true);
+    setHealth(null);
+    setProjects([DEMO_PROJECT]);
+    setActiveProjectId(DEMO_PROJECT.project_id);
+    setDrafts([DEMO_DRAFT]);
+    setActiveDraftId(DEMO_DRAFT.draft_id);
+    setPapers(DEMO_PAPERS);
+    setSyncMap({
+      [DEMO_DRAFT.draft_id]: {
+        backend: "demo",
+        total_anchors: DEMO_DRAFT.sections.length,
+        synced_count: DEMO_DRAFT.sections.length,
+      },
+    });
+    setRuns([]);
+    setTurns([]);
+    setAcceptedEdits({});
+    setFocusedSection(null);
+    setInspector(null);
+    setImportError(null);
+    setRunError(null);
+  }, [stopActiveStream]);
+
+  const loadProjectData = useCallback(
+    async (projectId: string) => {
+      const [projDrafts, projRuns, projPapers] = await Promise.all([
+        api.listDrafts(projectId),
+        api.listRuns(projectId),
+        api.listPapers(projectId),
+      ]);
+      setDrafts(projDrafts);
+      setActiveDraftId(projDrafts[0]?.draft_id ?? null);
+      setRuns(projRuns);
+      setPapers(projPapers);
+      setTurns([]);
+      setAcceptedEdits({});
+      setFocusedSection(null);
+      setInspector(null);
+    },
+    [api],
+  );
+
+  const connectBackend = useCallback(async () => {
+    stopActiveStream();
+    try {
+      const status = await api.health();
+      setHealth(status);
+      setDemoMode(false);
+      const list = await api.listProjects();
+      setProjects(list);
+      if (list.length > 0) {
+        const pid = list[0].project_id;
+        setActiveProjectId(pid);
+        await loadProjectData(pid);
+      } else {
+        setActiveProjectId(null);
+        setDrafts([]);
+        setActiveDraftId(null);
+        setPapers([]);
+        setRuns([]);
+        setTurns([]);
+        setInspector(null);
+      }
+    } catch {
+      activateDemoMode();
+    }
+  }, [api, activateDemoMode, loadProjectData, stopActiveStream]);
+
+  useEffect(() => {
+    void connectBackend();
+    return () => stopActiveStream();
+  }, [connectBackend, stopActiveStream]);
+
+  const handleImportPath = useCallback(
+    async (filePath: string) => {
+      setImportError(null);
+      if (demoMode) {
+        setImportError("当前为演示模式，请启动 Ajisai 后端服务解析本地文件，或使用「粘贴文本」。");
+        setInspector({ mode: "paper", showImport: true });
+        return;
+      }
+      setIsImporting(true);
+      try {
+        let projectId = activeProjectId;
+        if (!projectId) {
+          const created = await api.createProject("默认工作区");
+          setProjects([created]);
+          setActiveProjectId(created.project_id);
+          projectId = created.project_id;
+        }
+        const { draft, sync } = await api.importDraftFile(projectId, { file_path: filePath });
+        setDrafts((prev) => [draft, ...prev.filter((d) => d.draft_id !== draft.draft_id)]);
+        setActiveDraftId(draft.draft_id);
+        setSyncMap((prev) => ({ ...prev, [draft.draft_id]: sync }));
+        setAcceptedEdits({});
+        setFocusedSection(null);
+        setInspector({ mode: "paper", showImport: false });
+      } catch (err) {
+        setImportError(err instanceof Error ? err.message : "导入失败");
+        setInspector({ mode: "paper", showImport: true });
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [activeProjectId, api, demoMode],
+  );
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    void subscribeNativeFileDrop(
+      (paths) => {
+        if (paths[0]) void handleImportPath(paths[0]);
+      },
+      (hovering) => setIsDraggingFile(hovering),
+    ).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, [handleImportPath]);
+
+  const handleImportContent = async (payload: {
+    title: string;
+    content: string;
+    format: "markdown" | "text";
+  }) => {
+    setImportError(null);
+    setIsImporting(true);
+    try {
+      if (demoMode) {
+        const draft = parseMarkdownDraftClient(payload.content, payload.title);
+        setDrafts((prev) => [draft, ...prev]);
+        setActiveDraftId(draft.draft_id);
+        setSyncMap((prev) => ({
+          ...prev,
+          [draft.draft_id]: {
+            backend: "demo",
+            total_anchors: draft.sections.length,
+            synced_count: draft.sections.length,
+          },
+        }));
+        setAcceptedEdits({});
+        setFocusedSection(null);
+        setInspector({ mode: "paper", showImport: false });
+        return;
+      }
+      let projectId = activeProjectId;
+      if (!projectId) {
+        const created = await api.createProject(payload.title || "默认工作区");
+        setProjects([created]);
+        setActiveProjectId(created.project_id);
+        projectId = created.project_id;
+      }
+      const { draft, sync } = await api.uploadDraft(projectId, payload);
+      setDrafts((prev) => [draft, ...prev.filter((d) => d.draft_id !== draft.draft_id)]);
+      setActiveDraftId(draft.draft_id);
+      setSyncMap((prev) => ({ ...prev, [draft.draft_id]: sync }));
+      setAcceptedEdits({});
+      setFocusedSection(null);
+      setInspector({ mode: "paper", showImport: false });
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : "论文导入失败");
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handleDropBrowserFile = async (file: File) => {
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".pdf")) {
+      setImportError("浏览器预览暂不支持直接读取 PDF，请在 Tauri 桌面端拖入或粘贴文本。");
+      setInspector({ mode: "paper", showImport: true });
+      return;
+    }
+    const content = await file.text();
+    await handleImportContent({
+      title: file.name.replace(/\.(md|markdown|txt)$/i, ""),
+      content,
+      format: lower.endsWith(".txt") ? "text" : "markdown",
+    });
+  };
+
+  const handleLoadSample = async () => {
+    await handleImportContent({
+      title: DEMO_DRAFT.title,
+      content: DEMO_DRAFT.raw_text,
+      format: "markdown",
+    });
+  };
+
+  const handleExportMergedMarkdown = () => {
+    if (!activeDraft) return;
+    const merged = mergeDraftWithEdits(activeDraft, acceptedEdits);
+    const blob = new Blob([merged], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeDraft.title.replace(/[\\/:*?"<>|]/g, "_")}_revised.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSaveRevisedDraft = async () => {
+    if (!activeDraft) return;
+    const merged = mergeDraftWithEdits(activeDraft, acceptedEdits);
+    const nextTitle = activeDraft.title.includes("修订版")
+      ? activeDraft.title
+      : `${activeDraft.title}（修订版）`;
+    setIsSavingDraft(true);
+    try {
+      await handleImportContent({
+        title: nextTitle,
+        content: merged,
+        format: "markdown",
+      });
+    } finally {
+      setIsSavingDraft(false);
+    }
+  };
+
+  const handleSearchPapers = async (query: string): Promise<PaperRecord[]> => {
+    if (demoMode) {
+      return searchDemoPapers(query);
+    }
+    let projectId = activeProjectId;
+    if (!projectId) {
+      const created = await api.createProject("默认工作区");
+      setProjects([created]);
+      setActiveProjectId(created.project_id);
+      projectId = created.project_id;
+    }
+    const res = await api.searchPapers(projectId, query, 6);
+    const updated = await api.listPapers(projectId);
+    setPapers(updated);
+    return res.papers;
+  };
+
+  const handleIngestPaper = async (paperId: string) => {
+    if (demoMode) {
+      setPapers((prev) => {
+        const exists = prev.some((p) => p.paper_id === paperId);
+        if (exists) {
+          return prev.map((p) =>
+            p.paper_id === paperId ? { ...p, ingested: true, anchor_count: p.anchor_count || 12 } : p,
+          );
+        }
+        const match = searchDemoPapers("").find((p) => p.paper_id === paperId);
+        if (match) {
+          return [{ ...match, ingested: true, anchor_count: 12 }, ...prev];
+        }
+        return prev;
+      });
+      return;
+    }
+    if (!activeProjectId) return;
+    await api.ingestPaper(activeProjectId, paperId);
+    const updated = await api.listPapers(activeProjectId);
+    setPapers(updated);
+  };
+
+  const handlePickOrImportFile = async () => {
+    if (isTauriRuntime() && !demoMode) {
+      const path = await pickLocalPaperFile();
+      if (path) {
+        await handleImportPath(path);
+        return;
+      }
+    }
+    setInspector({ mode: "paper", showImport: true });
+  };
+
+  const handleSelectProject = async (projectId: string) => {
+    if (projectId === activeProjectId) return;
+    stopActiveStream();
+    setActiveProjectId(projectId);
+    if (!demoMode) {
+      await loadProjectData(projectId);
+    }
+  };
+
+  const handleCreateProject = async (title: string) => {
+    if (demoMode) {
+      const p: Project = {
+        ...DEMO_PROJECT,
+        project_id: `demo_proj_${Date.now().toString(36)}`,
+        title,
+      };
+      setProjects((prev) => [p, ...prev]);
+      setActiveProjectId(p.project_id);
+      return;
+    }
+    const created = await api.createProject(title);
+    setProjects((prev) => [created, ...prev]);
+    setActiveProjectId(created.project_id);
+    await loadProjectData(created.project_id);
+  };
+
+  const handleNewChat = () => {
+    stopActiveStream();
+    setTurns([]);
+    setQuestion("");
+    setRunError(null);
+    setIsRunning(false);
+    setInspector(null);
+  };
+
+  const handleSelectRun = async (run: ResearchRunResult) => {
+    stopActiveStream();
+    setRunError(null);
+    setInspector(null);
+    const turn: ChatTurn = {
+      turn_id: run.run_id,
+      task: run.task,
+      focused_section: null,
+      run,
+      events: [],
+      status: run.status,
+      error: run.error,
+    };
+    setTurns([turn]);
+    if (demoMode) return;
+    try {
+      const [freshRun, events] = await Promise.all([
+        api.getRun(run.run_id),
+        api.getRunTrace(run.run_id),
+      ]);
+      setTurns([
+        {
+          turn_id: freshRun.run_id,
+          task: freshRun.task,
+          focused_section: null,
+          run: freshRun,
+          events,
+          status: freshRun.status,
+          error: freshRun.error,
+        },
+      ]);
+    } catch {
+      // keep initial run snapshot
+    }
+  };
+
+  const toggleAction = (action: WorkflowAction) => {
+    setSelectedActions((prev) => {
+      if (prev.includes(action)) {
+        return prev.length === 1 ? prev : prev.filter((a) => a !== action);
+      }
+      return [...prev, action];
+    });
+  };
+
+  const handleSubmit = async (promptOverride?: string) => {
+    const task = (promptOverride ?? question).trim();
+    if (!task || isRunning) return;
+
+    const turnId = `turn_${Date.now().toString(36)}`;
+    const turnFocus = focusedSection;
+
+    setQuestion("");
+    setRunError(null);
+    stopActiveStream();
+    setIsRunning(true);
+
+    setTurns((prev) => [
+      ...prev,
+      {
+        turn_id: turnId,
+        task,
+        focused_section: turnFocus,
+        run: null,
+        events: [],
+        status: "running",
+      },
+    ]);
+
+    if (demoMode) {
+      demoCancelRef.current = false;
+      const result = await runDemoResearch(
+        task,
+        activeDraft,
+        selectedActions,
+        turnFocus,
+        (evt) => {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId ? { ...t, events: [...t.events, evt] } : t,
+            ),
+          );
+        },
+        () => demoCancelRef.current,
+      );
+      if (result) {
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.turn_id === turnId ? { ...t, run: result, status: "completed" } : t,
+          ),
+        );
+        setRuns((prev) => [result, ...prev]);
+      }
+      setIsRunning(false);
+      return;
+    }
+
+    try {
+      let projectId = activeProjectId;
+      if (!projectId) {
+        const created = await api.createProject("默认工作区");
+        setProjects([created]);
+        setActiveProjectId(created.project_id);
+        projectId = created.project_id;
+      }
+
+      const initialRun = await api.startRun(projectId, {
+        task,
+        actions: selectedActions,
+        draft_id: activeDraft?.draft_id ?? null,
+        target_section: turnFocus,
+        max_papers: 5,
+        max_replan_rounds: 2,
+        locale: "zh-CN",
+      });
+
+      setTurns((prev) =>
+        prev.map((t) => (t.turn_id === turnId ? { ...t, run: initialRun } : t)),
+      );
+      setRuns((prev) => [initialRun, ...prev.filter((r) => r.run_id !== initialRun.run_id)]);
+
+      streamCleanupRef.current = subscribeRunEvents(
+        apiBaseUrl,
+        initialRun.run_id,
+        (evt) => {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId
+                ? {
+                    ...t,
+                    events: t.events.some((e) => e.seq === evt.seq)
+                      ? t.events
+                      : [...t.events, evt],
+                  }
+                : t,
+            ),
+          );
+          if (evt.event_type === "run_completed" || evt.event_type === "run_failed") {
+            void Promise.all([api.getRun(initialRun.run_id), api.listPapers(projectId)])
+              .then(([finalRun, updatedPapers]) => {
+                setTurns((prev) =>
+                  prev.map((t) =>
+                    t.turn_id === turnId
+                      ? {
+                          ...t,
+                          run: finalRun,
+                          status: finalRun.status,
+                          error: finalRun.error,
+                        }
+                      : t,
+                  ),
+                );
+                setRuns((prev) =>
+                  prev.map((r) => (r.run_id === finalRun.run_id ? finalRun : r)),
+                );
+                setPapers(updatedPapers);
+              })
+              .finally(() => setIsRunning(false));
+          }
+        },
+        () => {
+          setIsRunning(false);
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId
+                ? { ...t, status: "failed", error: "连接已中断，请点击左侧对话记录重新同步。" }
+                : t,
+            ),
+          );
+        },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "启动任务失败";
+      setIsRunning(false);
+      setRunError(message);
+      setTurns((prev) =>
+        prev.map((t) => (t.turn_id === turnId ? { ...t, status: "failed", error: message } : t)),
+      );
+    }
+  };
+
+  const handleSaveApiUrl = (nextUrl: string) => {
+    const cleaned = nextUrl.trim().replace(/\/+$/, "") || DEFAULT_API_URL;
+    setApiBaseUrl(cleaned);
+    try {
+      localStorage.setItem(STORAGE_KEY_API, cleaned);
+    } catch {
+      // ignore storage failure
+    }
+  };
+
+  const handleAcceptEdit = (edit: RewriteEdit) => {
+    setAcceptedEdits((prev) => ({
+      ...prev,
+      [edit.target_section]: edit,
+    }));
+  };
+
+  const handleOpenCitation = (citation: ResolvedCitation) => {
+    setInspector({ mode: "citation", citation });
+  };
+
+  const handleChangeInspectorMode = (mode: InspectorMode, showImport = false) => {
+    setInspector((prev) => ({
+      mode,
+      citation: prev?.citation,
+      showImport,
+      highlightSection: prev?.highlightSection ?? null,
+      turnId: prev?.turnId ?? null,
+    }));
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F4] text-[#1C1917]">
+      <WorkspaceSidebar
+        projects={projects}
+        activeProjectId={activeProjectId}
+        drafts={drafts}
+        activeDraftId={activeDraftId}
+        paperCount={papers.length}
+        runs={runs}
+        activeRunId={turns[turns.length - 1]?.run?.run_id ?? null}
+        demoMode={demoMode}
+        health={health}
+        apiBaseUrl={apiBaseUrl}
+        onSelectProject={(pid) => void handleSelectProject(pid)}
+        onCreateProject={handleCreateProject}
+        onOpenDraft={(did) => {
+          setActiveDraftId(did);
+          setInspector({ mode: "paper", showImport: false });
+        }}
+        onOpenPapers={() => setInspector({ mode: "papers" })}
+        onOpenImport={() => setInspector({ mode: "paper", showImport: true })}
+        onNewChat={handleNewChat}
+        onSelectRun={(r) => void handleSelectRun(r)}
+        onToggleDemoMode={() => {
+          if (demoMode) void connectBackend();
+          else activateDemoMode();
+        }}
+        onSaveApiUrl={handleSaveApiUrl}
+        onReconnect={() => void connectBackend()}
+      />
+
+      <ChatStage
+        draft={activeDraft}
+        paperCount={papers.length}
+        focusedSection={focusedSection}
+        question={question}
+        selectedActions={selectedActions}
+        turns={turns}
+        isRunning={isRunning}
+        isDraggingFile={isDraggingFile}
+        runError={runError}
+        acceptedEdits={acceptedEdits}
+        onQuestionChange={setQuestion}
+        onToggleAction={toggleAction}
+        onSubmit={(override) => void handleSubmit(override)}
+        onClearFocusSection={() => setFocusedSection(null)}
+        onOpenPaper={(showImport = false) => setInspector({ mode: "paper", showImport })}
+        onOpenPapers={() => setInspector({ mode: "papers" })}
+        onInspectTurnThinking={(turn) =>
+          setInspector({ mode: "thinking", turnId: turn.turn_id })
+        }
+        onInspectTurnCompare={(turn) =>
+          setInspector({ mode: "compare", turnId: turn.turn_id })
+        }
+        onOpenCitation={handleOpenCitation}
+        onJumpToSection={(sectionTitle) =>
+          setInspector({ mode: "paper", showImport: false, highlightSection: sectionTitle })
+        }
+        onAcceptEdit={handleAcceptEdit}
+        onPickOrImportFile={() => void handlePickOrImportFile()}
+        onDropBrowserFile={(file) => void handleDropBrowserFile(file)}
+      />
+
+      {inspector && (
+        <InspectorDrawer
+          state={inspector}
+          draft={activeDraft}
+          syncInfo={activeDraft ? (syncMap[activeDraft.draft_id] ?? null) : null}
+          papers={papers}
+          run={inspectedTurn?.run ?? null}
+          traceEvents={inspectedTurn?.events ?? []}
+          focusedSection={focusedSection}
+          acceptedEdits={acceptedEdits}
+          isImporting={isImporting}
+          importError={importError}
+          isSavingDraft={isSavingDraft}
+          onChangeMode={handleChangeInspectorMode}
+          onClose={() => setInspector(null)}
+          onImportPath={handleImportPath}
+          onImportContent={handleImportContent}
+          onLoadSample={handleLoadSample}
+          onToggleFocusSection={(title) =>
+            setFocusedSection((prev) => (prev === title ? null : title))
+          }
+          onUndoAcceptedEdit={(sectionTitle) =>
+            setAcceptedEdits((prev) => {
+              const copy = { ...prev };
+              delete copy[sectionTitle];
+              return copy;
+            })
+          }
+          onExportMergedMarkdown={handleExportMergedMarkdown}
+          onSaveRevisedDraft={handleSaveRevisedDraft}
+          onSearchPapers={handleSearchPapers}
+          onIngestPaper={handleIngestPaper}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,802 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  ClipboardPaste,
+  Download,
+  FileUp,
+  Loader2,
+  Save,
+  Search,
+  Undo2,
+  X,
+} from "lucide-react";
+import { isTauriRuntime, pickLocalPaperFile } from "../lib/tauri.ts";
+import type {
+  DraftDocument,
+  IngestSyncResult,
+  PaperRecord,
+  ResearchRunResult,
+  ResolvedCitation,
+  RewriteEdit,
+  TraceEvent,
+} from "../types/ajisai.ts";
+
+export type InspectorMode = "paper" | "papers" | "thinking" | "compare" | "citation";
+
+export interface InspectorState {
+  mode: InspectorMode;
+  citation?: ResolvedCitation;
+  showImport?: boolean;
+  highlightSection?: string | null;
+  turnId?: string | null;
+}
+
+interface InspectorDrawerProps {
+  state: InspectorState;
+  draft: DraftDocument | null;
+  syncInfo: IngestSyncResult | null;
+  papers: PaperRecord[];
+  run: ResearchRunResult | null;
+  traceEvents: TraceEvent[];
+  focusedSection: string | null;
+  acceptedEdits: Record<string, RewriteEdit>;
+  isImporting: boolean;
+  importError: string | null;
+  isSavingDraft: boolean;
+  onChangeMode: (mode: InspectorMode, showImport?: boolean) => void;
+  onClose: () => void;
+  onImportPath: (filePath: string) => Promise<void>;
+  onImportContent: (payload: {
+    title: string;
+    content: string;
+    format: "markdown" | "text";
+  }) => Promise<void>;
+  onLoadSample: () => Promise<void>;
+  onToggleFocusSection: (sectionTitle: string) => void;
+  onUndoAcceptedEdit: (sectionTitle: string) => void;
+  onExportMergedMarkdown: () => void;
+  onSaveRevisedDraft: () => Promise<void>;
+  onSearchPapers: (query: string) => Promise<PaperRecord[]>;
+  onIngestPaper: (paperId: string) => Promise<void>;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  search_papers: "学术检索",
+  get_paper_details: "获取详情",
+  download_and_ingest_paper: "解析与入库",
+  recall_memory: "记忆召回",
+  trace_paper_references: "引文回溯",
+  compare_papers: "多文献对比",
+};
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => String(v)) : [];
+}
+
+export function InspectorDrawer({
+  state,
+  draft,
+  syncInfo,
+  papers,
+  run,
+  traceEvents,
+  focusedSection,
+  acceptedEdits,
+  isImporting,
+  importError,
+  isSavingDraft,
+  onChangeMode,
+  onClose,
+  onImportPath,
+  onImportContent,
+  onLoadSample,
+  onToggleFocusSection,
+  onUndoAcceptedEdit,
+  onExportMergedMarkdown,
+  onSaveRevisedDraft,
+  onSearchPapers,
+  onIngestPaper,
+}: InspectorDrawerProps) {
+  const [pasteMode, setPasteMode] = useState(false);
+  const [pasteTitle, setPasteTitle] = useState("");
+  const [pasteContent, setPasteContent] = useState("");
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<PaperRecord[] | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
+  const [ingestingId, setIngestingId] = useState<string | null>(null);
+  const [paperError, setPaperError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  useEffect(() => {
+    if (state.mode !== "paper" || !state.highlightSection) return;
+    const node = sectionRefs.current[state.highlightSection];
+    if (node) {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [state.mode, state.highlightSection]);
+
+  const acceptedCount = Object.keys(acceptedEdits).length;
+
+  const tabs: Array<{ id: InspectorMode; label: string; show: boolean }> = [
+    { id: "paper", label: "论文", show: true },
+    { id: "papers", label: "文献", show: true },
+    { id: "thinking", label: "思考", show: traceEvents.length > 0 },
+    { id: "compare", label: "对比", show: (run?.compare?.rows.length ?? 0) > 0 },
+    { id: "citation", label: "引用", show: Boolean(state.citation) },
+  ];
+
+  const handleChooseFile = async () => {
+    if (isTauriRuntime()) {
+      const path = await pickLocalPaperFile();
+      if (path) await onImportPath(path);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".pdf")) {
+      setPasteMode(true);
+      return;
+    }
+    const content = await file.text();
+    await onImportContent({
+      title: file.name.replace(/\.(md|markdown|txt)$/i, ""),
+      content,
+      format: lower.endsWith(".txt") ? "text" : "markdown",
+    });
+  };
+
+  const handlePasteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pasteContent.trim()) return;
+    await onImportContent({
+      title: pasteTitle.trim() || "未命名论文草稿",
+      content: pasteContent,
+      format: "markdown",
+    });
+    setPasteMode(false);
+    setPasteTitle("");
+    setPasteContent("");
+  };
+
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults(null);
+      return;
+    }
+    setPaperError(null);
+    setIsSearching(true);
+    try {
+      const found = await onSearchPapers(q);
+      setSearchResults(found);
+    } catch (err) {
+      setPaperError(err instanceof Error ? err.message : "检索失败");
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleIngest = async (paperId: string) => {
+    setPaperError(null);
+    setIngestingId(paperId);
+    try {
+      await onIngestPaper(paperId);
+      setSearchResults((prev) =>
+        prev
+          ? prev.map((p) => (p.paper_id === paperId ? { ...p, ingested: true } : p))
+          : null,
+      );
+    } catch (err) {
+      setPaperError(err instanceof Error ? err.message : "入库失败");
+    } finally {
+      setIngestingId(null);
+    }
+  };
+
+  const visiblePapers = searchResults ?? papers;
+
+  return (
+    <aside className="flex h-full w-[440px] max-w-[46vw] shrink-0 flex-col border-l border-[#E7E2D8] bg-white">
+      {/* Header tabs */}
+      <div className="flex items-center justify-between border-b border-[#E7E2D8] px-4 py-2.5">
+        <div role="tablist" className="flex items-center gap-1">
+          {tabs
+            .filter((t) => t.show)
+            .map((t) => {
+              const active = state.mode === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onChangeMode(t.id, false)}
+                  className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${
+                    active
+                      ? "bg-[#F3F0E9] text-[#1C1917]"
+                      : "text-[#8A837A] hover:bg-[#FAF8F4] hover:text-[#1C1917]"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md p-1 text-[#8A837A] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+          aria-label="关闭侧栏"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-5 py-5">
+        {/* PAPER VIEW */}
+        {state.mode === "paper" && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,.pdf"
+              className="hidden"
+              onChange={handleBrowserFile}
+            />
+
+            {!draft || state.showImport ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">
+                    放入论文草稿
+                  </h2>
+                  {draft && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeMode("paper", false)}
+                      className="text-[12px] text-[#8A837A] hover:text-[#1C1917]"
+                    >
+                      返回阅读
+                    </button>
+                  )}
+                </div>
+                <p className="text-[12.5px] text-[#57534E]">
+                  支持 PDF / Markdown / TXT，也可以直接将文件拖入主对话窗口。
+                </p>
+
+                {importError && (
+                  <div className="rounded-lg bg-[#FDF2EC] px-3 py-2 text-[12px] text-[#B4532A]">
+                    {importError}
+                  </div>
+                )}
+
+                <div className="space-y-2 border-t border-[#E7E2D8] pt-4">
+                  <button
+                    type="button"
+                    disabled={isImporting}
+                    onClick={handleChooseFile}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1C1917] px-4 py-2 text-[13px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+                  >
+                    <FileUp className="h-4 w-4" />
+                    {isImporting ? "正在解析..." : "选择本地文件"}
+                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPasteMode((v) => !v)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] py-2 text-[12.5px] text-[#1C1917] transition hover:bg-[#F3F0E9]"
+                    >
+                      <ClipboardPaste className="h-3.5 w-3.5 text-[#57534E]" />
+                      粘贴文本
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isImporting}
+                      onClick={onLoadSample}
+                      className="flex-1 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] py-2 text-[12.5px] text-[#57534E] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+                    >
+                      载入示例论文
+                    </button>
+                  </div>
+                </div>
+
+                {pasteMode && (
+                  <form onSubmit={handlePasteSubmit} className="space-y-2.5 pt-2">
+                    <input
+                      type="text"
+                      value={pasteTitle}
+                      onChange={(e) => setPasteTitle(e.target.value)}
+                      placeholder="标题（可选）"
+                      className="w-full rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] px-3 py-1.5 text-[13px] text-[#1C1917] focus:border-[#1C1917]"
+                    />
+                    <textarea
+                      rows={8}
+                      value={pasteContent}
+                      onChange={(e) => setPasteContent(e.target.value)}
+                      placeholder={"# 论文标题\n\n## 1. 引言\n粘贴正文..."}
+                      className="font-mono-meta w-full resize-none rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] p-3 text-[12px] text-[#1C1917] focus:border-[#1C1917]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isImporting || !pasteContent.trim()}
+                      className="w-full rounded-lg bg-[#1C1917] py-1.5 text-[12.5px] font-medium text-[#FAF8F4] disabled:opacity-40"
+                    >
+                      解析并导入
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <div>
+                <div className="mb-3 flex items-start justify-between gap-2 border-b border-[#E7E2D8] pb-3.5">
+                  <div className="min-w-0">
+                    <h2 className="font-editorial text-[18px] leading-snug font-medium text-[#1C1917]">
+                      {draft.title}
+                    </h2>
+                    <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#8A837A]">
+                      <span>{draft.sections.length} 个章节</span>
+                      <span>·</span>
+                      <span>
+                        {syncInfo?.backend === "powercontext"
+                          ? "PowerContext 已同步"
+                          : syncInfo?.backend === "demo"
+                            ? "演示锚点"
+                            : "本地索引"}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onChangeMode("paper", true)}
+                    className="shrink-0 text-[12px] text-[#8A837A] hover:text-[#1C1917]"
+                  >
+                    更换
+                  </button>
+                </div>
+
+                {/* Accepted edits action bar */}
+                {acceptedCount > 0 && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#ECF5F1] px-3 py-2 text-[12px]">
+                    <span className="font-medium text-[#2B6E5B]">
+                      已采纳 {acceptedCount} 处修改
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onExportMergedMarkdown}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#2B6E5B]/25 bg-white px-2 py-1 text-[11.5px] font-medium text-[#1C1917] transition hover:border-[#2B6E5B]"
+                      >
+                        <Download className="h-3 w-3" />
+                        导出 .md
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingDraft}
+                        onClick={() => void onSaveRevisedDraft()}
+                        className="inline-flex items-center gap-1 rounded-md bg-[#1C1917] px-2.5 py-1 text-[11.5px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+                      >
+                        {isSavingDraft ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Save className="h-3 w-3" />
+                        )}
+                        保存新版本
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-6">
+                  {draft.sections.map((sec) => {
+                    const isHighlighted = state.highlightSection === sec.title;
+                    const isFocused = focusedSection === sec.title;
+                    const accepted = acceptedEdits[sec.title];
+                    const displayText = accepted
+                      ? sec.text.includes(accepted.original_excerpt)
+                        ? sec.text.replace(accepted.original_excerpt, accepted.rewritten_text)
+                        : `${sec.text}\n\n${accepted.rewritten_text}`
+                      : sec.text;
+
+                    return (
+                      <section
+                        key={sec.section_id}
+                        ref={(el) => {
+                          sectionRefs.current[sec.title] = el;
+                        }}
+                        className={`rounded-lg py-2 transition ${
+                          isHighlighted
+                            ? "border-l-2 border-[#E5A00D] bg-[#FEF7E0]/45 pl-3 pr-2"
+                            : accepted
+                              ? "border-l-2 border-[#2B6E5B] bg-[#ECF5F1]/45 pl-3 pr-2"
+                              : ""
+                        }`}
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <h3 className="text-[13px] font-semibold text-[#1C1917]">
+                            {sec.title}
+                            <span className="font-mono-meta ml-2 text-[10.5px] font-normal text-[#8A837A]">
+                              p.{sec.page_start}
+                            </span>
+                          </h3>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            {accepted && (
+                              <button
+                                type="button"
+                                onClick={() => onUndoAcceptedEdit(sec.title)}
+                                className="inline-flex items-center gap-0.5 text-[#2B6E5B] hover:underline"
+                              >
+                                <Undo2 className="h-3 w-3" />
+                                撤销
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onToggleFocusSection(sec.title)}
+                              className={
+                                isFocused
+                                  ? "font-medium text-[#713F12]"
+                                  : "text-[#8A837A] hover:text-[#1C1917]"
+                              }
+                            >
+                              {isFocused ? "已设为焦点" : "聚焦提问"}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[13px] leading-[1.75] whitespace-pre-wrap text-[#57534E]">
+                          {displayText}
+                        </p>
+                      </section>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* PAPERS / REFERENCES VIEW */}
+        {state.mode === "papers" && (
+          <div className="space-y-4">
+            <div className="border-b border-[#E7E2D8] pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">参考文献</h2>
+              <p className="mt-0.5 text-[12px] text-[#8A837A]">
+                管理当前工作区已入库文献，或检索 arXiv / OpenAlex / S2 补充入库
+              </p>
+            </div>
+
+            <form onSubmit={handleSearchSubmit} className="flex gap-1.5">
+              <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] px-2.5 py-1.5 focus-within:border-[#1C1917]">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[#8A837A]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="检索学术论文..."
+                  className="w-full bg-transparent text-[12.5px] text-[#1C1917] placeholder:text-[#8A837A]"
+                />
+                {searchResults && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSearchResults(null);
+                    }}
+                    className="text-[#8A837A] hover:text-[#1C1917]"
+                    title="返回工作区文献"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={isSearching}
+                className="shrink-0 rounded-lg bg-[#1C1917] px-3 py-1.5 text-[12px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+              >
+                {isSearching ? "检索中" : "检索"}
+              </button>
+            </form>
+
+            {paperError && (
+              <div className="rounded-lg bg-[#FDF2EC] px-3 py-2 text-[12px] text-[#B4532A]">
+                {paperError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-[11px] text-[#8A837A]">
+              <span>
+                {searchResults ? `检索结果（${searchResults.length}）` : `工作区文献（${papers.length}）`}
+              </span>
+              {searchResults && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchResults(null);
+                  }}
+                  className="hover:text-[#1C1917]"
+                >
+                  查看全部已保存
+                </button>
+              )}
+            </div>
+
+            <div className="divide-y divide-[#E7E2D8] border-t border-[#E7E2D8]">
+              {visiblePapers.length === 0 && (
+                <div className="py-8 text-center text-[12.5px] text-[#8A837A]">
+                  暂无文献，发起对话或使用上方检索框添加
+                </div>
+              )}
+              {visiblePapers.map((paper) => (
+                <article key={paper.paper_id} className="space-y-1.5 py-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-[13px] leading-snug font-semibold text-[#1C1917]">
+                      {paper.title}
+                    </h3>
+                    {paper.ingested ? (
+                      <span className="font-mono-meta shrink-0 rounded bg-[#ECF5F1] px-1.5 py-0.5 text-[10px] font-medium text-[#2B6E5B]">
+                        已入库{paper.anchor_count > 0 ? ` · ${paper.anchor_count}` : ""}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={ingestingId === paper.paper_id}
+                        onClick={() => void handleIngest(paper.paper_id)}
+                        className="shrink-0 rounded-md border border-[#E7E2D8] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-[#1C1917] transition hover:border-[#1C1917] disabled:opacity-50"
+                      >
+                        {ingestingId === paper.paper_id ? "入库中" : "入库"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#8A837A]">
+                    {paper.authors.length > 0 && (
+                      <span className="truncate max-w-[240px]">
+                        {paper.authors.slice(0, 3).join(", ")}
+                        {paper.authors.length > 3 ? " et al." : ""}
+                      </span>
+                    )}
+                    {paper.year && <span>{paper.year}</span>}
+                    {paper.venue && <span>{paper.venue}</span>}
+                    <span className="font-mono-meta text-[10.5px]">{paper.source_provider}</span>
+                  </div>
+                  {paper.abstract && (
+                    <p className="line-clamp-3 text-[12px] leading-relaxed text-[#57534E]">
+                      {paper.abstract}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* THINKING TRACE VIEW */}
+        {state.mode === "thinking" && (
+          <div className="space-y-4">
+            <div className="border-b border-[#E7E2D8] pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">思考轨迹</h2>
+              {run?.metrics && (
+                <p className="font-mono-meta mt-1 text-[11.5px] text-[#8A837A]">
+                  {(run.metrics.duration_ms / 1000).toFixed(1)}s · {run.metrics.papers_ingested} 篇入库 ·
+                  重规划 {run.metrics.replan_count} 次 · 核验{" "}
+                  {Math.round(run.metrics.traceability_rate * 100)}%
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-3 border-l border-[#E7E2D8] pl-4">
+              {traceEvents.map((evt) => {
+                const p = evt.payload;
+                if (evt.event_type === "run_started") {
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-[#57534E]">
+                      启动任务
+                      {p.target_section ? ` · 聚焦 § ${String(p.target_section)}` : ""}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "plan_created") {
+                  const queries = asStringArray(p.search_queries);
+                  return (
+                    <div key={evt.event_id} className="space-y-1.5 text-[12.5px]">
+                      <div className="font-semibold text-[#1C1917]">自主规划</div>
+                      {Boolean(p.objective) && (
+                        <p className="text-[#57534E]">{String(p.objective)}</p>
+                      )}
+                      {queries.length > 0 && (
+                        <div className="font-mono-meta space-y-0.5 text-[11px] text-[#8A837A]">
+                          {queries.map((q) => (
+                            <div key={q}>→ {q}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "tool_called") {
+                  const tool = String(p.tool ?? "");
+                  const query = (p.arguments as { query?: string } | undefined)?.query;
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-[#57534E]">
+                      调用 {TOOL_LABELS[tool] ?? tool}
+                      {query ? ` “${query}”` : ""}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "tool_succeeded") {
+                  const tool = String(p.tool ?? "");
+                  const summary = (p.summary as Record<string, unknown> | undefined) ?? {};
+                  const count = summary.count ?? summary.anchor_count;
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-[#2B6E5B]">
+                      {TOOL_LABELS[tool] ?? tool}完成
+                      {typeof count === "number" ? `（${count} 条）` : ""}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "paper_ingested") {
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-[#1C1917]">
+                      已阅读《{String(p.title ?? p.paper_id ?? "")}》
+                      {typeof p.anchor_count === "number" && (
+                        <span className="font-mono-meta ml-1.5 text-[11px] text-[#8A837A]">
+                          {p.anchor_count} 锚点
+                        </span>
+                      )}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "evaluation_completed") {
+                  const ok = Boolean(p.sufficient);
+                  const score = typeof p.coverage_score === "number" ? p.coverage_score : null;
+                  return (
+                    <div key={evt.event_id} className="space-y-1 text-[12.5px]">
+                      <div className={ok ? "font-medium text-[#2B6E5B]" : "font-medium text-[#713F12]"}>
+                        第 {String(p.round ?? "?")} 轮评估 · {ok ? "证据充足" : "存在缺口"}
+                        {score !== null ? ` (${Math.round(score * 100)}%)` : ""}
+                      </div>
+                      {Boolean(p.reasoning) && (
+                        <p className="text-[12px] text-[#57534E]">{String(p.reasoning)}</p>
+                      )}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "replan_triggered") {
+                  return (
+                    <div key={evt.event_id} className="space-y-1 text-[12.5px]">
+                      <div className="font-medium text-[#713F12]">
+                        重规划 · {String(p.action ?? "expand_search")}
+                      </div>
+                      {asStringArray(p.rewritten_queries).map((q) => (
+                        <div key={q} className="font-mono-meta text-[11px] text-[#8A837A]">
+                          → {q}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }
+                if (evt.event_type === "run_completed") {
+                  return (
+                    <div key={evt.event_id} className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#2B6E5B]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      完成
+                    </div>
+                  );
+                }
+                if (evt.event_type === "run_failed") {
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-[#B4532A]">
+                      失败：{String(p.error ?? "未知错误")}
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* COMPARE VIEW */}
+        {state.mode === "compare" && (
+          <div className="space-y-4">
+            <div className="border-b border-[#E7E2D8] pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">文献对比</h2>
+              {run?.compare?.summary && (
+                <p className="mt-1 text-[12.5px] text-[#57534E]">{run.compare.summary}</p>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {(run?.compare?.rows ?? []).map((row) => (
+                <div
+                  key={row.doc_id}
+                  className={`border-b border-[#E7E2D8] pb-3.5 ${
+                    row.is_user_draft ? "rounded-lg bg-[#FEF7E0]/65 px-3 pt-2.5" : ""
+                  }`}
+                >
+                  <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold text-[#1C1917]">
+                    {row.is_user_draft && (
+                      <span className="rounded bg-[#E5A00D] px-1.5 py-0.5 text-[10px] font-semibold text-[#1C1917]">
+                        本文
+                      </span>
+                    )}
+                    {row.title}
+                  </div>
+                  <dl className="space-y-1 text-[12px] leading-relaxed text-[#57534E]">
+                    <div>
+                      <dt className="inline font-medium text-[#1C1917]">问题：</dt>
+                      <dd className="inline">{row.research_problem}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-medium text-[#1C1917]">方法：</dt>
+                      <dd className="inline">{row.method}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-medium text-[#1C1917]">指标：</dt>
+                      <dd className="inline">{row.metrics_and_results}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-medium text-[#B4532A]">局限：</dt>
+                      <dd className="inline">{row.limitations}</dd>
+                    </div>
+                  </dl>
+                </div>
+              ))}
+            </div>
+
+            {run?.compare?.key_differences_vs_draft &&
+              run.compare.key_differences_vs_draft.length > 0 && (
+                <div className="pt-1">
+                  <div className="mb-1.5 text-[12px] font-semibold text-[#1C1917]">关键差异</div>
+                  <ul className="list-disc space-y-1 pl-4 text-[12.5px] leading-relaxed text-[#57534E]">
+                    {run.compare.key_differences_vs_draft.map((d) => (
+                      <li key={d}>{d}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+          </div>
+        )}
+
+        {/* CITATION PROVENANCE VIEW */}
+        {state.mode === "citation" && state.citation && (
+          <div className="space-y-4">
+            <div className="border-b border-[#E7E2D8] pb-3">
+              <div className="font-mono-meta text-[11px] font-medium text-[#2B6E5B]">
+                已核验引用锚点
+              </div>
+              <h2 className="font-editorial mt-1 text-[18px] leading-snug font-medium text-[#1C1917]">
+                {state.citation.doc_title}
+              </h2>
+              <div className="mt-1 text-[12px] text-[#8A837A]">
+                § {state.citation.section_path} · p.{state.citation.page_start}
+                {state.citation.page_end > state.citation.page_start
+                  ? `-${state.citation.page_end}`
+                  : ""}
+              </div>
+            </div>
+
+            <blockquote className="border-l-2 border-[#2B6E5B] pl-3.5 text-[13.5px] leading-[1.8] italic text-[#1C1917]">
+              “{state.citation.excerpt}”
+            </blockquote>
+
+            <div className="font-mono-meta break-all text-[11px] text-[#8A837A]">
+              {state.citation.source_id}
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

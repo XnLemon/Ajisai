@@ -338,3 +338,26 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         )
         assert en_run.status_code == 200
         assert "# Suggested additions" in en_run.json()["augment"]["markdown"]
+
+        # 8. Desktop local file import and persisted trace history endpoints
+        missing_resp = await client.post(
+            f"/v1/projects/{project_id}/drafts/import-file",
+            json={"file_path": str(tmp_path / "does_not_exist.md")},
+        )
+        assert missing_resp.status_code == 400
+
+        local_md = tmp_path / "desktop_draft.md"
+        local_md.write_text("# Desktop Paper\n\n## Introduction\nHello Ajisai.\n", encoding="utf-8")
+        import_resp = await client.post(
+            f"/v1/projects/{project_id}/drafts/import-file",
+            json={"file_path": str(local_md), "title": "Desktop Paper"},
+        )
+        assert import_resp.status_code == 200
+        assert import_resp.json()["draft"]["title"] == "Desktop Paper"
+        assert len(import_resp.json()["draft"]["sections"]) >= 1
+
+        trace_resp = await client.get(f"/v1/runs/{run_data['run_id']}/trace")
+        assert trace_resp.status_code == 200
+        trace_types = [e["event_type"] for e in trace_resp.json()["events"]]
+        assert trace_types[0] == "run_started"
+        assert trace_types[-1] == "run_completed"
