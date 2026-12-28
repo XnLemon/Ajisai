@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ajisai.locales import DEFAULT_LOCALE, Locale, translate
 from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.powercontext_bridge import MemoryRecallBundle, PowerContextBridge
+from ajisai.memory.selection import comparison_evidence
 from ajisai.models.agent import (
     AugmentOutput,
     AugmentSuggestion,
@@ -152,6 +153,7 @@ async def run_compare_workflow(
     project_id: str,
     scope_id: str,
     task: str,
+    search_queries: list[str] | None = None,
     draft: DraftDocument | None = None,
     paper_ids: list[str] | None = None,
     recall_bundle: MemoryRecallBundle | None = None,
@@ -166,7 +168,7 @@ async def run_compare_workflow(
         limit=16,
         doc_ids=paper_ids,
     )
-    # Ensure we also include top anchors from each ingested paper so no paper is starved
+    # Apply the evidence budget before formatting the comparison prompt.
     selected_papers = (
         [
             p
@@ -176,15 +178,17 @@ async def run_compare_workflow(
         if paper_ids
         else await local_index.list_papers(project_id, ingested_only=True)
     )
-    anchors_map = {a.source_id: a for a in bundle.anchors}
-    for paper in selected_papers[:6]:
-        p_anchors = await local_index.list_anchors(
-            project_id, kind="paper", doc_id=paper.paper_id, limit=3
-        )
-        for a in p_anchors:
-            anchors_map.setdefault(a.source_id, a)
-
-    enriched_bundle = bundle.model_copy(update={"anchors": list(anchors_map.values())})
+    selected = await comparison_evidence(
+        local_index,
+        project_id,
+        selected_papers,
+        task,
+        bundle.anchors,
+        memory_ids=bundle.referenced_source_ids(),
+        explicit_scope=bool(paper_ids),
+        search_queries=search_queries,
+    )
+    enriched_bundle = bundle.model_copy(update={"anchors": selected})
     raw = await llm.structured_output(
         _workflow_messages("compare", task, draft, enriched_bundle.format_for_prompt(max_anchors=20)),
         _CompareLLMResult,

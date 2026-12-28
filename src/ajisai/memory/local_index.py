@@ -627,6 +627,7 @@ class LocalIndexStore:
         kind: Literal["paper", "draft"] | None = None,
         doc_ids: list[str] | None = None,
         limit: int = 12,
+        fallback: bool = True,
     ) -> list[SourceAnchor]:
         fts_query = _to_fts_query(query)
         pool_limit = max(limit * 3, 24)
@@ -658,6 +659,9 @@ class LocalIndexStore:
                     )
                     return [self._row_to_anchor(r) for r in ranked[:limit]]
 
+            if not fallback:
+                return []
+
             # Fallback to recent anchors in scope if FTS yields no lexical match
             sql = "SELECT * FROM anchors WHERE project_id = ?"
             params = [project_id]
@@ -687,6 +691,7 @@ class LocalIndexStore:
         per_query_limit: int = 12,
         query_weights: list[float] | None = None,
         rrf_k: float = 40.0,
+        fallback: bool = True,
     ) -> list[SourceAnchor]:
         """Fuse ranked FTS hits across multiple queries with weighted Reciprocal Rank Fusion."""
         weighted_queries: list[tuple[str, float]] = []
@@ -703,11 +708,11 @@ class LocalIndexStore:
 
         if not weighted_queries:
             return await self.search_anchors_fts(
-                project_id, "", kind=kind, doc_ids=doc_ids, limit=limit
+                project_id, "", kind=kind, doc_ids=doc_ids, limit=limit, fallback=fallback
             )
         if len(weighted_queries) == 1:
             return await self.search_anchors_fts(
-                project_id, weighted_queries[0][0], kind=kind, doc_ids=doc_ids, limit=limit
+                project_id, weighted_queries[0][0], kind=kind, doc_ids=doc_ids, limit=limit, fallback=fallback
             )
 
         fetch_limit = max(per_query_limit, limit)
@@ -716,7 +721,7 @@ class LocalIndexStore:
 
         for query_text, weight in weighted_queries:
             hits = await self.search_anchors_fts(
-                project_id, query_text, kind=kind, doc_ids=doc_ids, limit=fetch_limit
+                project_id, query_text, kind=kind, doc_ids=doc_ids, limit=fetch_limit, fallback=fallback
             )
             seen_in_query: set[str] = set()
             for rank_idx, anchor in enumerate(hits, start=1):

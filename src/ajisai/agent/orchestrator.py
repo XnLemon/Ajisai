@@ -527,6 +527,7 @@ class ResearchAgentOrchestrator:
                     project_id=project.project_id,
                     scope_id=scope_id,
                     task=request.task,
+                    search_queries=plan.search_queries[:3],
                     draft=draft,
                     paper_ids=ingested_paper_ids or None,
                     recall_bundle=shared_bundle,

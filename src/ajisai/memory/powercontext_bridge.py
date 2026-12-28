@@ -69,6 +69,13 @@ class MemoryRecallBundle(BaseModel):
             anchors=self.anchors[:max_anchors],
         )
 
+    def referenced_source_ids(self) -> frozenset[str]:
+        """Collect source_ids referenced in prepared context or atomic memory hits."""
+        ids = set(_SOURCE_ID_RE.findall(self.prepared_context))
+        for hit in self.memory_hits:
+            ids.update(hit.source_ids)
+        return frozenset(ids)
+
 
 class PowerContextBridge:
     """Coordinates independent PowerContext Server (Sources + Memory) with LocalIndexStore."""
