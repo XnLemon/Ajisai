@@ -429,6 +429,7 @@ async def run_qasper_arm(
     top_k: int = 5,
     conditional_expand: bool = False,
     evidence_replan: bool = True,
+    replan_acceptance_gate: bool = True,
     extract_evidence: bool = True,
     allow_unanswerable: bool = False,
 ) -> SynthesisOutcome:
@@ -510,6 +511,7 @@ async def run_qasper_arm(
                 trace_retrieval=True,
                 rerank=True,
                 evidence_replan=evidence_replan,
+                replan_acceptance_gate=replan_acceptance_gate,
                 extract_evidence=extract_evidence,
                 decision_temperature=0.0,
             ),

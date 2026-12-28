@@ -18,6 +18,7 @@ from ajisai.agent.decisions import (
     summarize_tool_data,
 )
 from ajisai.agent.evidence import extract_evidence_items, format_evidence_items
+from ajisai.agent.state import ResearchState
 from ajisai.config import Settings
 from ajisai.locales import Locale
 from ajisai.memory.local_index import LocalIndexStore
@@ -132,7 +133,9 @@ class ResearchAgentOrchestrator:
             await ctx.emit("plan_created", plan.model_dump(mode="json"))
 
             # Step 3: Iterative Search / Trace -> Ingest -> 4-State Evaluate -> Replan loop
-            plan, ingested_paper_ids = await self._execute_research_loop(ctx, plan)
+            state = ResearchState.from_plan(plan)
+            ctx.run_result.research_state = state
+            plan, ingested_paper_ids = await self._execute_research_loop(ctx, plan, state)
 
             # Step 4: Recall unified paper evidence bundle from PowerContext + local index
             shared_bundle = await self._build_shared_evidence_bundle(ctx, plan, ingested_paper_ids)
@@ -283,6 +286,7 @@ class ResearchAgentOrchestrator:
         self,
         ctx: _RunContext,
         plan: ResearchPlan,
+        state: ResearchState,
     ) -> tuple[ResearchPlan, list[str]]:
         metrics = ctx.metrics
         request = ctx.request
@@ -324,6 +328,7 @@ class ResearchAgentOrchestrator:
                 for q in active_queries[:3]:
                     if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
                         break
+                    state.record_query(q)
                     search_res = await ctx.call_tool(
                         "search_papers",
                         query=q,
@@ -385,12 +390,21 @@ class ResearchAgentOrchestrator:
             if recall_res.ok and recall_res.data.get("backend"):
                 metrics.memory_backend = str(recall_res.data["backend"])
 
+            recalled_list = recall_res.data.get("anchors", []) if recall_res.ok else []
+            recalled_ids = [
+                str(a["source_id"]) for a in recalled_list if isinstance(a, dict) and a.get("source_id")
+            ]
+            new_ev_count, dup_ratio = state.register_candidates(
+                recalled_ids, round_idx=round_idx + 1
+            )
+            state.record_papers(ingested_paper_ids)
+
             t_llm = time.perf_counter()
             evaluation = await self._evaluate_coverage(
                 request=request,
                 plan=plan,
                 ingested_paper_ids=ingested_paper_ids,
-                recalled_anchors=recall_res.data.get("anchors", []) if recall_res.ok else [],
+                recalled_anchors=recalled_list,
                 locale=ctx.locale,
                 ingested_papers=ingested_paper_meta,
                 strict_llm=request.strict_llm,
@@ -410,6 +424,19 @@ class ResearchAgentOrchestrator:
             )
             decision_action = evaluation.recommended_action or (
                 "stop" if evaluation.sufficient else "expand_search"
+            )
+            if decision_status == "sufficient" and recalled_ids:
+                state.promote_accepted(recalled_ids[:5], round_idx=round_idx + 1)
+            state.record_evaluation_round(
+                round_index=round_idx + 1,
+                new_papers=new_papers_delta,
+                new_evidence=new_ev_count,
+                duplicate_ratio=dup_ratio,
+                coverage_score=evaluation.coverage_score,
+                status=decision_status,
+                missing_aspects=list(evaluation.missing_aspects),
+                conflicts_detected=list(evaluation.conflicts_detected),
+                accepted_evidence_ids=recalled_ids[:5] if decision_status == "sufficient" else [],
             )
             metrics.round_decisions.append(
                 RoundDecision(
@@ -436,6 +463,7 @@ class ResearchAgentOrchestrator:
                     "round": round_idx + 1,
                     "new_papers_delta": new_papers_delta,
                     "new_anchors_delta": new_anchors_delta,
+                    "duplicate_ratio": dup_ratio,
                     **evaluation.model_dump(mode="json"),
                 },
             )
@@ -446,6 +474,13 @@ class ResearchAgentOrchestrator:
                 or decision_action == "stop"
                 or round_idx >= max_replan
             ):
+                if decision_status == "sufficient":
+                    state.stop_reason = "sufficient"
+                elif round_idx >= max_replan:
+                    state.stop_reason = "budget_exhausted"
+                break
+
+            if state.should_stop_on_marginal_gain() is not None:
                 break
 
             # 3e. Replan with rewritten queries and/or citation-backward seed papers

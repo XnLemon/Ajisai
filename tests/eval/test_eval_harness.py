@@ -95,6 +95,17 @@ class OfflineEvalLLM:
         if schema is _AnchorRerank:
             return schema.model_validate({"ranked_source_ids": sids})
 
+        if schema.__name__ == "ReplanAuditDecision":
+            added_text = joined.split("Added Passages", 1)[-1] if "Added Passages" in joined else joined
+            added_sids = list(dict.fromkeys(_SOURCE_ID_RE.findall(added_text)))
+            return schema.model_validate(
+                {
+                    "new_support": f"{added_sids[0]} adds direct quantitative support." if added_sids else "none",
+                    "lost_support": "none",
+                    "accept": bool(added_sids),
+                }
+            )
+
         if schema is EvidenceExtractionResult:
             return schema.model_validate(
                 {

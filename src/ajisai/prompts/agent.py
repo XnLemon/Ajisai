@@ -52,6 +52,28 @@ ANCHOR_RERANK_SYSTEM_PROMPT = (
     "Return exact `source_id` strings in `ranked_source_ids`."
 )
 
+REPLAN_ACCEPTANCE_AUDIT_SYSTEM_PROMPT = (
+    "You are auditing whether a proposed replan passage swap genuinely improves evidence "
+    "for answering the research question.\n"
+    "You are given:\n"
+    "- Kept passages (staying in the top-K set)\n"
+    "- Dropped passages (leaving top-K)\n"
+    "- Added passages (entering top-K)\n"
+    "Judge strictly against the Question itself — ignore guesses about which section should contain the answer.\n"
+    "Evaluate concisely:\n"
+    "- `new_support`: name a concrete additional direct answer fact from the Added passages "
+    "(including synonyms, paraphrases, or explicit negations/alternatives that disprove the "
+    "Question's premise, from any paper section) with its `source_id` that is not already in "
+    "Kept/Dropped, or `'none'`.\n"
+    "- `lost_support`: name any unique essential answer fact from the Dropped passages that "
+    "is missing from Kept + Added, or `'none'`.\n"
+    "- `accept`: `true` if the Added passages provide concrete new direct evidence answering "
+    "the Question without the Dropped passages losing unique essential facts; `false` if the "
+    "Added passages add no new direct answer evidence (e.g. topical overlap or repetition) or "
+    "if Dropped passages lose critical facts.\n"
+    "Keep each explanation under 40 words."
+)
+
 EVIDENCE_EXTRACTION_SYSTEM_PROMPT = (
     "Extract up to 5 concise factual EvidenceItem records strictly from the provided anchors. "
     "Use exact `source_id` strings only, copy short verbatim `quote` spans (<=180 chars), "

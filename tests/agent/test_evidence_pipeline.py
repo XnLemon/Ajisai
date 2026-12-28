@@ -14,6 +14,7 @@ from ajisai.agent.evidence import (
     EvidenceExtractionResult,
     EvidencePipelineConfig,
     QueryProposal,
+    ReplanAuditDecision,
     extract_evidence_items,
     retrieve_and_extract_evidence,
 )
@@ -74,6 +75,17 @@ class _EvidenceLLM:
 
         if schema is AnchorRerank:
             return schema.model_validate({"ranked_source_ids": sids})
+
+        if schema is ReplanAuditDecision:
+            added_text = joined.split("Added Passages", 1)[-1] if "Added Passages" in joined else joined
+            added_sids = list(dict.fromkeys(_SOURCE_ID_RE.findall(added_text)))
+            return schema.model_validate(
+                {
+                    "new_support": f"{added_sids[0]} adds direct evidence." if added_sids else "none",
+                    "lost_support": "none",
+                    "accept": bool(added_sids),
+                }
+            )
 
         if schema is EvidenceCheck:
             if self.sufficient_round1:

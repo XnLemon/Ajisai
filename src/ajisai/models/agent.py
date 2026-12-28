@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ajisai.locales import Locale
 from ajisai.models.domain import ResolvedCitation, utc_now
+from ajisai.models.state import ResearchState
 
 WorkflowAction = Literal["augment", "compare", "rewrite"]
 
@@ -276,6 +277,7 @@ class ResearchRunResult(BaseModel):
     rewrite: RewriteOutput | None = None
     citations: list[ResolvedCitation] = Field(default_factory=list)
     metrics: RunMetrics = Field(default_factory=RunMetrics)
+    research_state: ResearchState | None = None
     error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     completed_at: datetime | None = None
