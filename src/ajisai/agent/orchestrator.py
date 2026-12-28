@@ -1,0 +1,512 @@
+"""Lightweight async state machine for autonomous planning, tool routing, evaluation, and replanning."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from ajisai.config import Settings
+from ajisai.locales import Locale, translate
+from ajisai.memory.local_index import LocalIndexStore
+from ajisai.memory.powercontext_bridge import PowerContextBridge
+from ajisai.models.agent import (
+    EvaluationResult,
+    ResearchPlan,
+    ResearchRunResult,
+    ResearchTaskRequest,
+    RunMetrics,
+    SubTask,
+    TraceEvent,
+    TraceEventType,
+)
+from ajisai.models.domain import DraftDocument, Project, ResolvedCitation, utc_now
+from ajisai.prompts.agent import (
+    EVALUATOR_SYSTEM_PROMPT,
+    PLANNER_SYSTEM_PROMPT,
+    build_evaluator_prompt,
+    build_planner_prompt,
+)
+from ajisai.providers.base import ChatMessage, LLMProvider
+from ajisai.tools.academic_clients import AcademicSearchAggregator
+from ajisai.tools.registry import ToolContext, ToolRegistry, ToolResult
+from ajisai.workflows.paper_workflows import (
+    run_augment_workflow,
+    run_compare_workflow,
+    run_rewrite_workflow,
+)
+
+logger = logging.getLogger(__name__)
+
+EventCallback = Callable[[TraceEvent], Awaitable[None]]
+
+
+class ResearchAgentOrchestrator:
+    """Explicit Plan -> Execute -> Evaluate -> Replan -> Paper Workflows state machine."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        llm: LLMProvider,
+        local_index: LocalIndexStore,
+        memory_bridge: PowerContextBridge,
+        search_aggregator: AcademicSearchAggregator,
+        tool_registry: ToolRegistry | None = None,
+    ) -> None:
+        self._settings = settings
+        self._llm = llm
+        self._local_index = local_index
+        self._memory_bridge = memory_bridge
+        self._search_aggregator = search_aggregator
+        self._tools = tool_registry or ToolRegistry()
+
+    async def run(
+        self,
+        project: Project,
+        request: ResearchTaskRequest,
+        *,
+        run_id: str | None = None,
+        on_event: EventCallback | None = None,
+    ) -> ResearchRunResult:
+        """Execute a complete autonomous research & paper-assistance run."""
+        started = time.perf_counter()
+        rid = run_id or f"run_{uuid.uuid4().hex[:12]}"
+        seq = 0
+        effective_locale: Locale = request.locale or self._settings.locale
+
+        # Resolve active draft if specified or default to latest draft in project
+        draft: DraftDocument | None = None
+        if request.draft_id:
+            draft = await self._local_index.get_draft(request.draft_id)
+        else:
+            drafts = await self._local_index.list_drafts(project.project_id)
+            draft = drafts[0] if drafts else None
+
+        run_result = ResearchRunResult(
+            run_id=rid,
+            project_id=project.project_id,
+            draft_id=draft.draft_id if draft else request.draft_id,
+            task=request.task,
+            actions=list(request.actions),
+            status="running",
+        )
+        await self._local_index.save_run(run_result)
+
+        async def emit(event_type: TraceEventType, payload: dict[str, Any]) -> None:
+            nonlocal seq
+            seq += 1
+            event = TraceEvent(
+                event_id=f"evt_{uuid.uuid4().hex[:12]}",
+                run_id=rid,
+                project_id=project.project_id,
+                seq=seq,
+                event_type=event_type,
+                payload=payload,
+            )
+            await self._local_index.append_trace_event(event)
+            if on_event is not None:
+                await on_event(event)
+
+        metrics = RunMetrics()
+        scope_id = await self._memory_bridge.ensure_project_scope(project)
+        tool_ctx = ToolContext(
+            project_id=project.project_id,
+            scope_id=scope_id,
+            settings=self._settings,
+            local_index=self._local_index,
+            memory_bridge=self._memory_bridge,
+            search_aggregator=self._search_aggregator,
+            llm=self._llm,
+            draft_id=draft.draft_id if draft else None,
+        )
+
+        async def call_tool(name: str, **kwargs: Any) -> ToolResult:
+            metrics.total_tool_calls += 1
+            await emit("tool_called", {"tool": name, "arguments": kwargs})
+            result = await self._tools.invoke(name, tool_ctx, **kwargs)
+            if result.ok:
+                metrics.successful_tool_calls += 1
+                await emit(
+                    "tool_succeeded",
+                    {
+                        "tool": name,
+                        "duration_ms": result.duration_ms,
+                        "summary": _summarize_tool_data(name, result.data),
+                    },
+                )
+            else:
+                metrics.failed_tool_calls += 1
+                await emit(
+                    "tool_failed",
+                    {
+                        "tool": name,
+                        "duration_ms": result.duration_ms,
+                        "error": result.error,
+                    },
+                )
+            return result
+
+        try:
+            await emit(
+                "run_started",
+                {
+                    "task": request.task,
+                    "actions": request.actions,
+                    "draft_id": draft.draft_id if draft else None,
+                    "scope_id": scope_id,
+                },
+            )
+
+            # Step 1: Inspect user draft (via controlled tool) so planning is draft-aware
+            draft_summary_data: dict[str, Any] = {}
+            if draft is not None:
+                inspect_res = await call_tool(
+                    "inspect_user_draft",
+                    draft_id=draft.draft_id,
+                    section_query=request.target_section or "",
+                )
+                if inspect_res.ok:
+                    draft_summary_data = inspect_res.data
+
+            # Step 2: Autonomous Plan generation
+            plan = await self._create_plan(request, draft, draft_summary_data)
+            run_result.plan = plan
+            await self._local_index.save_run(run_result)
+            await emit("plan_created", plan.model_dump(mode="json"))
+
+            # Step 3: Iterative Search -> Ingest -> Evaluate -> Replan loop
+            discovered_paper_ids: list[str] = []
+            ingested_paper_ids: list[str] = []
+            active_queries = list(plan.search_queries)
+            max_replan = min(request.max_replan_rounds, self._settings.max_replan_rounds)
+
+            for round_idx in range(max_replan + 1):
+                # 3a. Execute paper search across planned/rewritten queries
+                round_candidates: list[dict[str, Any]] = []
+                for q in active_queries[:3]:
+                    if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
+                        break
+                    search_res = await call_tool(
+                        "search_papers",
+                        query=q,
+                        max_results=self._settings.max_papers_per_search,
+                    )
+                    if search_res.ok:
+                        for p in search_res.data.get("papers", []):
+                            pid = p["paper_id"]
+                            if pid not in discovered_paper_ids:
+                                discovered_paper_ids.append(pid)
+                            round_candidates.append(p)
+
+                metrics.papers_found = len(discovered_paper_ids)
+
+                # 3b. Ingest top un-ingested papers into PowerContext + local anchor index
+                remaining_budget = max(0, request.max_papers - len(ingested_paper_ids))
+                candidates_to_ingest = [
+                    p["paper_id"]
+                    for p in round_candidates
+                    if p["paper_id"] not in ingested_paper_ids
+                ]
+                # Deduplicate preserving order
+                candidates_to_ingest = list(dict.fromkeys(candidates_to_ingest))[:remaining_budget]
+
+                for pid in candidates_to_ingest:
+                    if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
+                        break
+                    ingest_res = await call_tool("download_and_ingest_paper", paper_id=pid)
+                    if ingest_res.ok:
+                        ingested_paper_ids.append(pid)
+                        metrics.papers_ingested = len(ingested_paper_ids)
+                        metrics.memory_backend = str(
+                            ingest_res.data.get("memory_backend", metrics.memory_backend)
+                        )
+                        await emit(
+                            "paper_ingested",
+                            {
+                                "paper_id": pid,
+                                "title": ingest_res.data.get("title"),
+                                "mode": ingest_res.data.get("ingested_mode"),
+                                "anchor_count": ingest_res.data.get("anchor_count", 0),
+                                "memory_backend": ingest_res.data.get("memory_backend"),
+                            },
+                        )
+
+                # 3c. Recall from PowerContext + local index and self-evaluate coverage
+                recall_res = await call_tool(
+                    "recall_memory",
+                    query=f"{request.task} {request.target_section or ''}".strip(),
+                    limit=12,
+                )
+                if recall_res.ok and recall_res.data.get("backend"):
+                    metrics.memory_backend = str(recall_res.data["backend"])
+
+                evaluation = await self._evaluate_coverage(
+                    request=request,
+                    plan=plan,
+                    ingested_paper_ids=ingested_paper_ids,
+                    recalled_anchors=recall_res.data.get("anchors", []) if recall_res.ok else [],
+                    locale=effective_locale,
+                )
+                await emit(
+                    "evaluation_completed",
+                    {"round": round_idx + 1, **evaluation.model_dump(mode="json")},
+                )
+
+                if evaluation.sufficient or round_idx >= max_replan:
+                    break
+
+                # 3d. Replan with rewritten queries
+                metrics.replan_count += 1
+                rewritten = [q.strip() for q in evaluation.rewritten_queries if q.strip()]
+                if not rewritten:
+                    break
+                active_queries = rewritten
+                plan = plan.model_copy(
+                    update={
+                        "revision": plan.revision + 1,
+                        "search_queries": list(dict.fromkeys([*plan.search_queries, *rewritten])),
+                    }
+                )
+                run_result.plan = plan
+                await emit(
+                    "replan_triggered",
+                    {
+                        "round": round_idx + 1,
+                        "revision": plan.revision,
+                        "missing_aspects": evaluation.missing_aspects,
+                        "rewritten_queries": rewritten,
+                    },
+                )
+
+            # Step 4: Recall unified evidence bundle from PowerContext for paper workflows
+            shared_bundle = await self._memory_bridge.recall(
+                project.project_id,
+                scope_id,
+                f"{request.task} {request.target_section or ''}".strip(),
+                limit=16,
+            )
+            metrics.memory_backend = shared_bundle.backend
+
+            # Step 5: Execute requested paper-assistance workflows (augment / compare / rewrite)
+            all_citations: list[ResolvedCitation] = []
+
+            if "augment" in request.actions:
+                augment_out = await run_augment_workflow(
+                    llm=self._llm,
+                    local_index=self._local_index,
+                    memory_bridge=self._memory_bridge,
+                    project_id=project.project_id,
+                    scope_id=scope_id,
+                    task=request.task,
+                    draft=draft,
+                    target_section=request.target_section,
+                    recall_bundle=shared_bundle,
+                    locale=effective_locale,
+                )
+                run_result.augment = augment_out
+                for sug in augment_out.suggestions:
+                    all_citations.extend(sug.citations)
+                await emit(
+                    "workflow_completed",
+                    {"action": "augment", "suggestion_count": len(augment_out.suggestions)},
+                )
+
+            if "compare" in request.actions:
+                compare_out = await run_compare_workflow(
+                    llm=self._llm,
+                    local_index=self._local_index,
+                    memory_bridge=self._memory_bridge,
+                    project_id=project.project_id,
+                    scope_id=scope_id,
+                    task=request.task,
+                    draft=draft,
+                    paper_ids=ingested_paper_ids or None,
+                    recall_bundle=shared_bundle,
+                    locale=effective_locale,
+                )
+                run_result.compare = compare_out
+                for row in compare_out.rows:
+                    all_citations.extend(row.citations)
+                await emit(
+                    "workflow_completed",
+                    {"action": "compare", "row_count": len(compare_out.rows)},
+                )
+
+            if "rewrite" in request.actions:
+                rewrite_out = await run_rewrite_workflow(
+                    llm=self._llm,
+                    local_index=self._local_index,
+                    memory_bridge=self._memory_bridge,
+                    project_id=project.project_id,
+                    scope_id=scope_id,
+                    task=request.task,
+                    draft=draft,
+                    target_section=request.target_section,
+                    recall_bundle=shared_bundle,
+                    locale=effective_locale,
+                )
+                run_result.rewrite = rewrite_out
+                for edit in rewrite_out.edits:
+                    all_citations.extend(edit.citations)
+                await emit(
+                    "workflow_completed",
+                    {"action": "rewrite", "edit_count": len(rewrite_out.edits)},
+                )
+
+            # Step 6: Persist synthesized takeaways back into PowerContext Memory
+            takeaway_parts = []
+            if run_result.augment and run_result.augment.summary:
+                takeaway_parts.append(f"Augment: {run_result.augment.summary}")
+            if run_result.compare and run_result.compare.summary:
+                takeaway_parts.append(f"Compare: {run_result.compare.summary}")
+            if run_result.rewrite and run_result.rewrite.summary:
+                takeaway_parts.append(f"Rewrite: {run_result.rewrite.summary}")
+            if takeaway_parts:
+                await self._memory_bridge.remember_finding(
+                    scope_id,
+                    text=f"[Task: {request.task}] " + " | ".join(takeaway_parts),
+                    kind="fact",
+                    reason=f"Ajisai run {rid} research synthesis",
+                )
+
+            # Finalize deduplicated citations & quantitative metrics
+            dedup_citations: dict[str, ResolvedCitation] = {}
+            for cit in all_citations:
+                dedup_citations[cit.source_id] = cit
+
+            metrics.total_citations = len(all_citations)
+            metrics.verified_citations = sum(1 for c in all_citations if c.verified)
+            metrics.traceability_rate = (
+                round(metrics.verified_citations / metrics.total_citations, 4)
+                if metrics.total_citations > 0
+                else 1.0
+            )
+            metrics.tool_accuracy = (
+                round(metrics.successful_tool_calls / metrics.total_tool_calls, 4)
+                if metrics.total_tool_calls > 0
+                else 1.0
+            )
+            metrics.duration_ms = int((time.perf_counter() - started) * 1000)
+
+            run_result.papers_used = ingested_paper_ids
+            run_result.citations = list(dedup_citations.values())
+            run_result.metrics = metrics
+            run_result.status = "completed"
+            run_result.completed_at = utc_now()
+            await self._local_index.save_run(run_result)
+            await emit("run_completed", {"metrics": metrics.model_dump(mode="json")})
+            return run_result
+
+        except Exception as exc:
+            logger.exception("Ajisai research run %s failed", rid)
+            metrics.duration_ms = int((time.perf_counter() - started) * 1000)
+            metrics.tool_accuracy = (
+                round(metrics.successful_tool_calls / metrics.total_tool_calls, 4)
+                if metrics.total_tool_calls > 0
+                else 0.0
+            )
+            run_result.metrics = metrics
+            run_result.status = "failed"
+            run_result.error = str(exc)
+            run_result.completed_at = utc_now()
+            await self._local_index.save_run(run_result)
+            await emit("run_failed", {"error": str(exc)})
+            return run_result
+
+    async def _create_plan(
+        self,
+        request: ResearchTaskRequest,
+        draft: DraftDocument | None,
+        draft_summary: dict[str, Any],
+    ) -> ResearchPlan:
+        messages = [
+            ChatMessage(role="system", content=PLANNER_SYSTEM_PROMPT),
+            ChatMessage(
+                role="user",
+                content=build_planner_prompt(request, draft, draft_summary),
+            ),
+        ]
+        try:
+            plan = await self._llm.structured_output(messages, ResearchPlan)
+            if not plan.search_queries:
+                plan.search_queries = [request.task]
+            return plan
+        except Exception as exc:
+            logger.warning("Planner structured output failed; using deterministic fallback plan: %s", exc)
+            return ResearchPlan(
+                objective=request.task,
+                subtasks=[
+                    SubTask(
+                        subtask_id="st_1",
+                        goal=request.task,
+                        queries=[request.task],
+                        target_dimension="literature_review",
+                    )
+                ],
+                search_queries=[request.task],
+            )
+
+    async def _evaluate_coverage(
+        self,
+        *,
+        request: ResearchTaskRequest,
+        plan: ResearchPlan,
+        ingested_paper_ids: list[str],
+        recalled_anchors: list[dict[str, Any]],
+        locale: Locale,
+    ) -> EvaluationResult:
+        if not ingested_paper_ids and not recalled_anchors:
+            return EvaluationResult(
+                sufficient=False,
+                coverage_score=0.0,
+                missing_aspects=[translate("evaluation.no_papers", locale=locale)],
+                rewritten_queries=[f"{request.task} survey", f"{request.task} benchmark"],
+                reasoning=translate("evaluation.empty", locale=locale),
+            )
+
+        messages = [
+            ChatMessage(role="system", content=EVALUATOR_SYSTEM_PROMPT),
+            ChatMessage(
+                role="user",
+                content=build_evaluator_prompt(
+                    objective=plan.objective,
+                    count=len(ingested_paper_ids),
+                    max_papers=request.max_papers,
+                    anchors=recalled_anchors,
+                ),
+            ),
+        ]
+        try:
+            return await self._llm.structured_output(messages, EvaluationResult)
+        except Exception as exc:
+            logger.warning("Evaluator structured output failed; using heuristic coverage check: %s", exc)
+            enough = len(ingested_paper_ids) >= min(2, request.max_papers)
+            return EvaluationResult(
+                sufficient=enough,
+                coverage_score=min(1.0, len(ingested_paper_ids) / max(1, request.max_papers)),
+                missing_aspects=[] if enough else [translate("evaluation.more", locale=locale)],
+                rewritten_queries=[] if enough else [f"{request.task} method evaluation"],
+                reasoning=translate("evaluation.heuristic", locale=locale),
+            )
+
+
+def _summarize_tool_data(tool_name: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Keep SSE trace payloads compact while preserving key diagnostic metrics."""
+    if tool_name == "search_papers":
+        return {"query": data.get("query"), "count": data.get("count", 0)}
+    if tool_name == "download_and_ingest_paper":
+        return {
+            "paper_id": data.get("paper_id"),
+            "mode": data.get("ingested_mode"),
+            "anchor_count": data.get("anchor_count", 0),
+        }
+    if tool_name == "recall_memory":
+        return {
+            "backend": data.get("backend"),
+            "memory_hit_count": data.get("memory_hit_count", 0),
+            "anchor_count": data.get("anchor_count", 0),
+        }
+    return {k: v for k, v in data.items() if k in {"found", "draft_id", "compared_count"}}

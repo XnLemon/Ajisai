@@ -1,0 +1,162 @@
+"""Tests for academic search clients (arXiv / OpenAlex), deduplication, and controlled tools."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pymupdf
+import respx
+
+from ajisai.config import Settings
+from ajisai.memory.local_index import LocalIndexStore
+from ajisai.memory.powercontext_bridge import PowerContextBridge
+from ajisai.models.domain import Project
+from ajisai.tools.academic_clients import (
+    AcademicSearchAggregator,
+    ArxivClient,
+    OpenAlexClient,
+    merge_and_deduplicate_papers,
+)
+from ajisai.tools.registry import ToolContext, ToolRegistry
+from tests.test_powercontext_and_local_index import FakePowerContextClient
+
+SAMPLE_ARXIV_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2405.12345v1</id>
+    <published>2024-05-20T00:00:00Z</published>
+    <title>ReAct-Survey: Autonomous Research Agents</title>
+    <summary>We propose an autonomous planning agent for literature analysis.</summary>
+    <author><name>Alice Zhang</name></author>
+    <author><name>Bob Li</name></author>
+    <arxiv:doi>10.1000/react.2024</arxiv:doi>
+    <arxiv:primary_category term="cs.CL"/>
+    <link title="pdf" href="https://arxiv.org/pdf/2405.12345v1.pdf" type="application/pdf"/>
+  </entry>
+</feed>
+"""
+
+SAMPLE_OPENALEX_JSON = {
+    "results": [
+        {
+            "id": "https://openalex.org/W4399999999",
+            "display_name": "ReAct-Survey: Autonomous Research Agents",
+            "publication_year": 2024,
+            "cited_by_count": 88,
+            "doi": "https://doi.org/10.1000/react.2024",
+            "ids": {"arxiv": "https://arxiv.org/abs/2405.12345"},
+            "authorships": [{"author": {"display_name": "Alice Zhang"}}],
+            "primary_location": {
+                "landing_page_url": "https://arxiv.org/abs/2405.12345",
+                "source": {"display_name": "ACL 2024"},
+            },
+            "best_oa_location": {"pdf_url": "https://arxiv.org/pdf/2405.12345v1.pdf"},
+            "abstract_inverted_index": {
+                "We": [0],
+                "propose": [1],
+                "autonomous": [2],
+                "planning.": [3],
+            },
+        }
+    ]
+}
+
+
+def _make_sample_pdf_bytes() -> bytes:
+    doc = pymupdf.open()
+    p1 = doc.new_page()
+    p1.insert_text(
+        (72, 72),
+        "1. Overview\n\nAutonomous agents use iterative query rewriting to boost Recall@5 to 0.89.",
+        fontsize=11,
+    )
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+@respx.mock
+async def test_federated_search_deduplicates_and_controlled_tools_ingest_pdf(tmp_path: Path) -> None:
+    respx.get(ArxivClient.BASE_URL).mock(return_value=httpx.Response(200, text=SAMPLE_ARXIV_XML))
+    respx.get(OpenAlexClient.BASE_URL).mock(
+        return_value=httpx.Response(200, json=SAMPLE_OPENALEX_JSON)
+    )
+    respx.get("https://arxiv.org/pdf/2405.12345v1.pdf").mock(
+        return_value=httpx.Response(200, content=_make_sample_pdf_bytes())
+    )
+
+    settings = Settings(data_dir=tmp_path / ".ajisai")
+    store = LocalIndexStore(settings.db_path)
+    await store.init()
+
+    fake_pc = FakePowerContextClient()
+    bridge = PowerContextBridge(settings, store, client=fake_pc)  # type: ignore[arg-type]
+    project = Project(
+        project_id="proj_tools",
+        title="Tool Suite Test",
+        scope_id="pc_scope_tools",
+    )
+    await store.create_project(project)
+
+    async with httpx.AsyncClient() as http_client:
+        aggregator = AcademicSearchAggregator(
+            settings,
+            arxiv_client=ArxivClient(http_client=http_client),
+            openalex_client=OpenAlexClient(http_client=http_client),
+        )
+        registry = ToolRegistry()
+        assert len(registry.names()) >= 5
+
+        ctx = ToolContext(
+            project_id=project.project_id,
+            scope_id=project.scope_id,
+            settings=settings,
+            local_index=store,
+            memory_bridge=bridge,
+            search_aggregator=aggregator,
+            http_client=http_client,
+        )
+
+        # Tool 1: Search papers across arXiv + OpenAlex -> merged into 1 enriched record
+        search_res = await registry.invoke("search_papers", ctx, query="autonomous research agents")
+        assert search_res.ok is True
+        assert search_res.data["count"] == 1
+        paper_info = search_res.data["papers"][0]
+        assert paper_info["paper_id"] == "arxiv:2405.12345"
+        assert paper_info["citation_count"] == 88  # Merged from OpenAlex!
+
+        # Tool 2: Get details
+        details_res = await registry.invoke("get_paper_details", ctx, paper_id="arxiv:2405.12345")
+        assert details_res.ok is True
+        assert details_res.data["paper"]["doi"] == "10.1000/react.2024"
+
+        # Tool 3: Download PDF, parse, push Sources to PowerContext, and store local anchors
+        ingest_res = await registry.invoke(
+            "download_and_ingest_paper", ctx, paper_id="arxiv:2405.12345"
+        )
+        assert ingest_res.ok is True
+        assert ingest_res.data["ingested_mode"] == "pdf"
+        assert ingest_res.data["anchor_count"] >= 1
+        assert ingest_res.data["synced_to_powercontext"] == ingest_res.data["anchor_count"]
+
+        # Tool 4: Recall memory
+        recall_res = await registry.invoke("recall_memory", ctx, query="Recall@5 query rewriting")
+        assert recall_res.ok is True
+        assert recall_res.data["anchor_count"] >= 1
+        assert any("0.89" in a["excerpt"] for a in recall_res.data["anchors"])
+
+        # Tool 6: Unknown tool gracefully returns structured error
+        bad_res = await registry.invoke("nonexistent_tool", ctx)
+        assert bad_res.ok is False
+        assert "Unknown controlled tool" in (bad_res.error or "")
+
+
+def test_merge_and_deduplicate_papers_prefers_rich_metadata() -> None:
+    arxiv_papers = ArxivClient._parse_feed(SAMPLE_ARXIV_XML)
+    oa_papers = [OpenAlexClient._parse_work(SAMPLE_OPENALEX_JSON["results"][0])]
+    merged = merge_and_deduplicate_papers([*arxiv_papers, *[p for p in oa_papers if p]])
+    assert len(merged) == 1
+    assert merged[0].citation_count == 88
+    assert merged[0].pdf_url == "https://arxiv.org/pdf/2405.12345v1.pdf"
+    assert len(merged[0].authors) == 2

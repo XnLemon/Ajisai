@@ -1,0 +1,338 @@
+"""End-to-end tests for autonomous replanning, augment/compare/rewrite workflows, and FastAPI."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TypeVar
+
+import httpx
+from pydantic import BaseModel
+
+from ajisai.api.app import create_app
+from ajisai.config import Settings
+from ajisai.memory.local_index import LocalIndexStore
+from ajisai.memory.powercontext_bridge import PowerContextBridge
+from ajisai.models.agent import (
+    EvaluationResult,
+    ResearchPlan,
+    SubTask,
+)
+from ajisai.models.domain import PaperRecord
+from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
+from ajisai.service import AjisaiService
+from ajisai.tools.academic_clients import AcademicSearchAggregator
+from ajisai.workflows.paper_workflows import (
+    _AugmentLLMResult,
+    _CompareLLMResult,
+    _RewriteLLMResult,
+)
+from tests.test_powercontext_and_local_index import FakePowerContextClient
+
+T = TypeVar("T", bound=BaseModel)
+
+_SOURCE_ID_RE = re.compile(r"ajisai:(?:paper|draft):[a-zA-Z0-9_]+:p\d+:c\d{4}:[a-f0-9]{8}")
+
+
+class ScriptedLLMProvider:
+    """Deterministic LLM double that exercises planning, replanning, and all 3 paper workflows."""
+
+    model_name = "scripted-test-llm"
+
+    def __init__(self) -> None:
+        self.eval_calls = 0
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        tools: list[ToolDefinition] | None = None,
+        temperature: float | None = None,
+        json_mode: bool = False,
+    ) -> ChatResponse:
+        return ChatResponse(content="ok", model=self.model_name)
+
+    async def structured_output(
+        self,
+        messages: list[ChatMessage],
+        schema: type[T],
+        *,
+        temperature: float | None = None,
+    ) -> T:
+        joined = "\n".join(m.content for m in messages)
+        found_sids = list(dict.fromkeys(_SOURCE_ID_RE.findall(joined)))
+        paper_sids = [s for s in found_sids if ":paper:" in s]
+        draft_sids = [s for s in found_sids if ":draft:" in s]
+        primary_paper_sid = paper_sids[0] if paper_sids else (found_sids[0] if found_sids else "")
+        primary_draft_sid = draft_sids[0] if draft_sids else ""
+
+        if schema is ResearchPlan:
+            return schema.model_validate(
+                {
+                    "objective": "Augment, compare, and rewrite Related Work on agent memory",
+                    "draft_gaps_hypothesized": ["Missing scoped memory baselines"],
+                    "subtasks": [
+                        SubTask(
+                            subtask_id="st_1",
+                            goal="Retrieve literature on agent memory and citation grounding",
+                            queries=["agent memory literature review"],
+                            target_dimension="related_work",
+                        ).model_dump()
+                    ],
+                    "search_queries": ["agent memory literature review"],
+                    "stop_criteria": "At least 2 grounded papers ingested.",
+                }
+            )
+
+        if schema is EvaluationResult:
+            self.eval_calls += 1
+            if self.eval_calls == 1:
+                # Force a replan round to test adaptive query rewriting!
+                return schema.model_validate(
+                    {
+                        "sufficient": False,
+                        "coverage_score": 0.45,
+                        "missing_aspects": ["Need citation traceability benchmark paper"],
+                        "rewritten_queries": ["citation grounding faithfulness benchmark"],
+                        "reasoning": "Only 1 paper found so far; triggering replan.",
+                    }
+                )
+            return schema.model_validate(
+                {
+                    "sufficient": True,
+                    "coverage_score": 0.92,
+                    "missing_aspects": [],
+                    "rewritten_queries": [],
+                    "reasoning": "Both memory and citation grounding literature are covered.",
+                }
+            )
+
+        if schema is _AugmentLLMResult:
+            return schema.model_validate(
+                {
+                    "summary": "建议在相关工作中补充作用域记忆与引用核验文献。",
+                    "suggestions": [
+                        {
+                            "target_section": "2. Related Work",
+                            "gap_description": "缺少关于作用域记忆降低 Token 消耗的文献对比。",
+                            "suggested_addition": (
+                                f"近期研究表明，分层作用域记忆能够显著降低长程推理 Token 开销 [cite:{primary_paper_sid}]。"
+                            ),
+                            "recommended_papers": ["Scoped Memory Agents"],
+                            "citation_ids": [primary_paper_sid],
+                        }
+                    ],
+                }
+            )
+
+        if schema is _CompareLLMResult:
+            rows = [
+                {
+                    "doc_id": "user_draft",
+                    "title": "My Thesis Draft",
+                    "is_user_draft": True,
+                    "research_problem": "科研文献调研与辅助写作溯源",
+                    "method": "PowerContext 分层记忆 + 自主规划状态机",
+                    "metrics_and_results": "待补充对照实验结果",
+                    "innovations": "将本地锚点索引与 PowerContext Scope 结合",
+                    "limitations": "当前缺少多跳引文图谱扩展",
+                    "citation_ids": [primary_draft_sid] if primary_draft_sid else [],
+                },
+                {
+                    "doc_id": "arxiv:2502.00001",
+                    "title": "Scoped Memory Agents",
+                    "is_user_draft": False,
+                    "research_problem": "多会话智能体上下文膨胀问题",
+                    "method": "Atomic + Topic 分层记忆",
+                    "metrics_and_results": "节省 62% Token",
+                    "innovations": "按 Scope 隔离记忆并附带来源证据",
+                    "limitations": "未针对双栏学术 PDF 页码定位优化",
+                    "citation_ids": [primary_paper_sid],
+                },
+            ]
+            return schema.model_validate(
+                {
+                    "summary": "已完成本人论文草稿与关键文献的五维对比。",
+                    "rows": rows,
+                    "key_differences_vs_draft": [
+                        "本文在 PowerContext 基础上新增了精确到页码章节的本地锚点核验。"
+                    ],
+                }
+            )
+
+        if schema is _RewriteLLMResult:
+            return schema.model_validate(
+                {
+                    "summary": "已对 Related Work 段落给出带溯源依据的改写建议。",
+                    "edits": [
+                        {
+                            "target_section": "2. Related Work",
+                            "original_excerpt": "Traditional RAG often hallucinates citations.",
+                            "rewritten_text": (
+                                "Traditional flat-chunk RAG struggles with cross-session continuity and "
+                                f"verifiable attribution; in contrast, scoped memory runtimes [cite:{primary_paper_sid}] "
+                                "preserve source provenance while bounding prompt size."
+                            ),
+                            "rationale": "引入已有文献证据并提升学术表达严谨度。",
+                            "citation_ids": [primary_paper_sid],
+                        }
+                    ],
+                }
+            )
+
+        raise AssertionError(f"Unexpected schema in ScriptedLLMProvider: {schema}")
+
+
+class FakeAcademicAggregator(AcademicSearchAggregator):
+    """Offline academic search double returning distinct papers for round 1 vs replan round 2."""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self.queries_seen: list[str] = []
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        providers: list[str] | None = None,
+    ) -> tuple[list[PaperRecord], list[str]]:
+        self.queries_seen.append(query)
+        if "citation" in query.lower():
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2503.00002",
+                    title="Grounded Citation Verification Benchmark",
+                    authors=["Carol Wang"],
+                    year=2025,
+                    venue="EMNLP 2025",
+                    abstract="Evaluates page-level citation verification and faithfulness for academic LLMs.",
+                    arxiv_id="2503.00002",
+                    citation_count=42,
+                    source_provider="arxiv",
+                )
+            ], []
+        return [
+            PaperRecord(
+                paper_id="arxiv:2502.00001",
+                title="Scoped Memory Agents",
+                authors=["Dave Chen"],
+                year=2025,
+                venue="ICLR 2025",
+                abstract="Scoped atomic and topic memory saves 62% tokens while retaining source provenance.",
+                arxiv_id="2502.00001",
+                citation_count=120,
+                source_provider="openalex",
+            )
+        ], []
+
+
+async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path / ".ajisai")
+    store = LocalIndexStore(settings.db_path)
+    await store.init()
+
+    fake_pc = FakePowerContextClient()
+    bridge = PowerContextBridge(settings, store, client=fake_pc)  # type: ignore[arg-type]
+    fake_llm = ScriptedLLMProvider()
+    fake_search = FakeAcademicAggregator(settings)
+
+    service = AjisaiService(
+        settings=settings,
+        llm=fake_llm,
+        local_index=store,
+        memory_bridge=bridge,
+        search_aggregator=fake_search,
+    )
+    app = create_app(service=service)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        # 1. Health check
+        health = await client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        # 2. Create project -> ensures canonical PowerContext Scope
+        proj_resp = await client.post(
+            "/v1/projects",
+            json={"title": "My Graduation Thesis", "description": "Auto research agent"},
+        )
+        assert proj_resp.status_code == 200
+        project_id = proj_resp.json()["project_id"]
+        assert proj_resp.json()["scope_id"] == "pc_scope_canonical_001"
+
+        # 3. Upload user's own draft
+        draft_resp = await client.post(
+            f"/v1/projects/{project_id}/drafts",
+            json={
+                "title": "My Thesis Draft",
+                "content": (
+                    "# My Thesis Draft\n\n"
+                    "## 2. Related Work\n"
+                    "Traditional RAG often hallucinates citations.\n"
+                ),
+            },
+        )
+        assert draft_resp.status_code == 200
+        draft_id = draft_resp.json()["draft"]["draft_id"]
+        assert draft_resp.json()["sync"]["backend"] == "powercontext"
+
+        # 4. Run full autonomous loop (sync=true) covering plan -> search -> ingest -> replan -> augment/compare/rewrite
+        run_resp = await client.post(
+            f"/v1/projects/{project_id}/runs?sync=true",
+            json={
+                "task": "补充并改写 Related Work，对比作用域记忆与引用溯源方案",
+                "actions": ["augment", "compare", "rewrite"],
+                "draft_id": draft_id,
+                "target_section": "Related Work",
+                "max_papers": 4,
+                "max_replan_rounds": 2,
+            },
+        )
+        assert run_resp.status_code == 200
+        run_data = run_resp.json()
+        assert run_data["status"] == "completed"
+        assert run_data["metrics"]["replan_count"] == 1
+        assert run_data["metrics"]["papers_ingested"] == 2
+        assert run_data["metrics"]["traceability_rate"] == 1.0
+        assert run_data["metrics"]["tool_accuracy"] == 1.0
+        assert run_data["metrics"]["memory_backend"] == "powercontext"
+
+        # Verify all 3 core paper workflows produced resolved, grounded citations
+        assert "Scoped Memory Agents" in run_data["augment"]["markdown"]
+        assert len(run_data["compare"]["rows"]) == 2
+        assert "[Scoped Memory Agents," in run_data["rewrite"]["edits"][0]["rewritten_text"]
+
+        # Verify findings were remembered back into PowerContext
+        assert len(fake_pc.remembered) == 1
+
+        # 5. Anchor lookup endpoint works for future Tauri click-to-highlight
+        first_cit = run_data["citations"][0]["source_id"]
+        anchor_resp = await client.get(f"/v1/projects/{project_id}/anchors/{first_cit}")
+        assert anchor_resp.status_code == 200
+        assert anchor_resp.json()["source_id"] == first_cit
+
+        # 6. Trace events were persisted in strict sequence order
+        events = await store.list_trace_events(run_data["run_id"])
+        event_types = [e.event_type for e in events]
+        assert event_types[0] == "run_started"
+        assert "plan_created" in event_types
+        assert "replan_triggered" in event_types
+        assert "workflow_completed" in event_types
+        assert event_types[-1] == "run_completed"
+
+        # 7. Per-request locale override switches report labels without changing server config
+        en_run = await client.post(
+            f"/v1/projects/{project_id}/runs?sync=true",
+            json={
+                "task": "Review related work on scoped memory",
+                "actions": ["augment"],
+                "draft_id": draft_id,
+                "max_papers": 2,
+                "max_replan_rounds": 0,
+                "locale": "en-US",
+            },
+        )
+        assert en_run.status_code == 200
+        assert "# Suggested additions" in en_run.json()["augment"]["markdown"]

@@ -1,0 +1,194 @@
+"""Agent planning, execution trace, workflow output, and evaluation models."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from ajisai.locales import Locale
+from ajisai.models.domain import ResolvedCitation, utc_now
+
+WorkflowAction = Literal["augment", "compare", "rewrite"]
+
+TraceEventType = Literal[
+    "run_started",
+    "plan_created",
+    "tool_called",
+    "tool_succeeded",
+    "tool_failed",
+    "paper_ingested",
+    "evaluation_completed",
+    "replan_triggered",
+    "workflow_completed",
+    "run_completed",
+    "run_failed",
+]
+
+
+class ResearchTaskRequest(BaseModel):
+    """Input payload to start an autonomous research & paper-assistance run."""
+
+    task: str = Field(..., min_length=1, description="Research goal or question.")
+    actions: list[WorkflowAction] = Field(
+        default_factory=lambda: ["augment", "compare", "rewrite"],
+        description="Which paper-assistance outputs to generate.",
+    )
+    draft_id: str | None = Field(
+        default=None,
+        description="Optional user draft ID in the project to augment/compare/rewrite.",
+    )
+    target_section: str | None = Field(
+        default=None,
+        description="Optional section title/hint in the user's draft to focus on.",
+    )
+    max_papers: int = Field(default=5, ge=1, le=20)
+    max_replan_rounds: int = Field(default=2, ge=0, le=6)
+    locale: Locale | None = Field(
+        default=None,
+        description="Optional report/fallback label locale override (defaults to server locale).",
+    )
+
+
+class SubTask(BaseModel):
+    """A structured subtask produced by the autonomous planner."""
+
+    subtask_id: str
+    goal: str
+    queries: list[str] = Field(default_factory=list)
+    target_dimension: str = "general"
+    status: Literal["pending", "done", "skipped"] = "pending"
+
+
+class ResearchPlan(BaseModel):
+    """Structured plan driving search, ingestion, evaluation, and workflows."""
+
+    objective: str
+    draft_gaps_hypothesized: list[str] = Field(default_factory=list)
+    subtasks: list[SubTask] = Field(default_factory=list)
+    search_queries: list[str] = Field(default_factory=list)
+    stop_criteria: str = "At least 3 relevant papers ingested with grounded evidence."
+    revision: int = 1
+
+
+class EvaluationResult(BaseModel):
+    """Self-evaluation judgment deciding whether to proceed or replan."""
+
+    sufficient: bool
+    coverage_score: float = Field(ge=0.0, le=1.0)
+    missing_aspects: list[str] = Field(default_factory=list)
+    rewritten_queries: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+
+
+class TraceEvent(BaseModel):
+    """Structured observability event persisted to SQLite and streamed via SSE."""
+
+    event_id: str
+    run_id: str
+    project_id: str
+    seq: int
+    event_type: TraceEventType
+    timestamp: datetime = Field(default_factory=utc_now)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AugmentSuggestion(BaseModel):
+    """A concrete literature/evidence supplementation item for the user's draft."""
+
+    target_section: str
+    gap_description: str
+    suggested_addition: str
+    recommended_papers: list[str] = Field(default_factory=list)
+    citation_ids: list[str] = Field(default_factory=list)
+    citations: list[ResolvedCitation] = Field(default_factory=list)
+
+
+class AugmentOutput(BaseModel):
+    """Output of the `augment` (补充) workflow."""
+
+    summary: str
+    suggestions: list[AugmentSuggestion] = Field(default_factory=list)
+    markdown: str = ""
+
+
+class PaperComparisonRow(BaseModel):
+    """Structured comparison entry for either the user's draft or a reference paper."""
+
+    doc_id: str
+    title: str
+    is_user_draft: bool = False
+    research_problem: str
+    method: str
+    metrics_and_results: str
+    innovations: str
+    limitations: str
+    citation_ids: list[str] = Field(default_factory=list)
+    citations: list[ResolvedCitation] = Field(default_factory=list)
+
+
+class CompareOutput(BaseModel):
+    """Output of the `compare` (对比) workflow."""
+
+    summary: str
+    rows: list[PaperComparisonRow] = Field(default_factory=list)
+    key_differences_vs_draft: list[str] = Field(default_factory=list)
+    markdown: str = ""
+
+
+class RewriteEdit(BaseModel):
+    """A grounded paragraph-level rewrite suggestion for the user's draft."""
+
+    target_section: str
+    original_excerpt: str
+    rewritten_text: str
+    rationale: str
+    citation_ids: list[str] = Field(default_factory=list)
+    citations: list[ResolvedCitation] = Field(default_factory=list)
+
+
+class RewriteOutput(BaseModel):
+    """Output of the `rewrite` (改写) workflow."""
+
+    summary: str
+    edits: list[RewriteEdit] = Field(default_factory=list)
+    markdown: str = ""
+
+
+class RunMetrics(BaseModel):
+    """Quantitative metrics captured per run for observability & thesis evaluation."""
+
+    total_tool_calls: int = 0
+    successful_tool_calls: int = 0
+    failed_tool_calls: int = 0
+    tool_accuracy: float = 0.0
+    replan_count: int = 0
+    papers_found: int = 0
+    papers_ingested: int = 0
+    total_citations: int = 0
+    verified_citations: int = 0
+    traceability_rate: float = 0.0
+    memory_backend: str = "powercontext"
+    duration_ms: int = 0
+
+
+class ResearchRunResult(BaseModel):
+    """Complete persisted output of a research run."""
+
+    run_id: str
+    project_id: str
+    draft_id: str | None = None
+    task: str
+    actions: list[WorkflowAction] = Field(default_factory=list)
+    status: Literal["running", "completed", "failed"] = "running"
+    plan: ResearchPlan | None = None
+    papers_used: list[str] = Field(default_factory=list)
+    augment: AugmentOutput | None = None
+    compare: CompareOutput | None = None
+    rewrite: RewriteOutput | None = None
+    citations: list[ResolvedCitation] = Field(default_factory=list)
+    metrics: RunMetrics = Field(default_factory=RunMetrics)
+    error: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    completed_at: datetime | None = None

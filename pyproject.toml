@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ajisai"
+version = "0.1.0"
+description = "Autonomous planning and tool-calling literature analysis & paper-writing research agent."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiosqlite>=0.20.0",
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "openai>=1.55.0",
+    "powercontext[client]",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.5.0",
+    "pymupdf>=1.24.0",
+    "pymupdf4llm>=0.0.17",
+    "rich>=13.8.0",
+    "sse-starlette>=2.1.0",
+    "typer>=0.12.0",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[project.optional-dependencies]
+local = [
+    "sentence-transformers>=3.0.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "respx>=0.21.0",
+    "ruff>=0.7.0",
+]
+
+[project.scripts]
+ajisai = "ajisai.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ajisai"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "E501"]
