@@ -18,6 +18,11 @@ from ajisai.agent.decisions import (
     summarize_tool_data,
 )
 from ajisai.agent.evidence import extract_evidence_items, format_evidence_items
+from ajisai.agent.policy import (
+    MemoryPolicy,
+    route_memory_policy,
+    route_retrieval_policy,
+)
 from ajisai.agent.state import ResearchState
 from ajisai.config import Settings
 from ajisai.locales import Locale
@@ -134,11 +139,31 @@ class ResearchAgentOrchestrator:
 
             # Step 3: Iterative Search / Trace -> Ingest -> 4-State Evaluate -> Replan loop
             state = ResearchState.from_plan(plan)
+            prior_runs = [
+                r for r in await self._local_index.list_runs(project.project_id) if r.run_id != ctx.run_id
+            ]
+            ingested_existing = await self._local_index.list_papers(
+                project.project_id, ingested_only=True
+            )
+            memory_policy = route_memory_policy(
+                request,
+                has_prior_runs=bool(prior_runs),
+                paper_count=len(ingested_existing),
+            )
+            retrieval_policy = route_retrieval_policy(
+                request.task,
+                multi_paper=(memory_policy.scenario == "multi_paper_research"),
+                explicit_extract=request.extract_evidence,
+            )
+            state.memory_policy = memory_policy
+            state.retrieval_policy = retrieval_policy
             ctx.run_result.research_state = state
             plan, ingested_paper_ids = await self._execute_research_loop(ctx, plan, state)
 
             # Step 4: Recall unified paper evidence bundle from PowerContext + local index
-            shared_bundle = await self._build_shared_evidence_bundle(ctx, plan, ingested_paper_ids)
+            shared_bundle = await self._build_shared_evidence_bundle(
+                ctx, plan, ingested_paper_ids, memory_policy=memory_policy
+            )
 
             # Step 5: Execute requested paper-assistance workflows concurrently
             all_citations = await self._execute_workflows(
@@ -146,7 +171,7 @@ class ResearchAgentOrchestrator:
             )
 
             # Step 6: Persist synthesized takeaways back into PowerContext Memory
-            await self._persist_takeaways(ctx)
+            await self._persist_takeaways(ctx, memory_policy=memory_policy)
 
             return await self._finalize_run(ctx, all_citations, ingested_paper_ids)
 
@@ -586,19 +611,39 @@ class ResearchAgentOrchestrator:
         ctx: _RunContext,
         plan: ResearchPlan,
         ingested_paper_ids: list[str],
+        *,
+        memory_policy: MemoryPolicy | None = None,
     ) -> MemoryRecallBundle:
         final_recall_query = build_bilingual_recall_query(
             ctx.request.task, ctx.request.target_section, plan.search_queries
         )
         t_mem = time.perf_counter()
-        shared_bundle = await self._memory_bridge.recall(
-            ctx.project.project_id,
-            ctx.scope_id,
-            ctx.request.task,
-            kind="paper",
-            limit=16,
-            extra_queries=plan.search_queries[:3],
-        )
+        if memory_policy is not None and not memory_policy.use_for_retrieval:
+            local_anchors = await self._local_index.search_anchors_multi_rrf(
+                ctx.project.project_id,
+                [ctx.request.task, *plan.search_queries[:3]],
+                kind="paper",
+                limit=16,
+            )
+            shared_bundle = MemoryRecallBundle(
+                scope_id=ctx.scope_id,
+                query=ctx.request.task,
+                backend="local_fallback",
+                anchors=local_anchors,
+            )
+        else:
+            shared_bundle = await self._memory_bridge.recall(
+                ctx.project.project_id,
+                ctx.scope_id,
+                ctx.request.task,
+                kind="paper",
+                limit=16,
+                extra_queries=plan.search_queries[:3],
+            )
+        if memory_policy is not None and not memory_policy.use_for_generation:
+            shared_bundle = shared_bundle.model_copy(
+                update={"prepared_context": "", "memory_hits": []}
+            )
         # Ensure every ingested paper contributes grounded anchors even if lexical overlap varies
         anchors_by_id = {a.source_id: a for a in shared_bundle.anchors}
         for pid in ingested_paper_ids:
@@ -733,7 +778,14 @@ class ResearchAgentOrchestrator:
 
         return [*augment_citations, *compare_citations, *rewrite_citations]
 
-    async def _persist_takeaways(self, ctx: _RunContext) -> None:
+    async def _persist_takeaways(
+        self,
+        ctx: _RunContext,
+        *,
+        memory_policy: MemoryPolicy | None = None,
+    ) -> None:
+        if memory_policy is not None and not memory_policy.persist_findings:
+            return
         takeaway_parts = []
         if ctx.run_result.augment and ctx.run_result.augment.summary:
             takeaway_parts.append(f"Augment: {ctx.run_result.augment.summary}")

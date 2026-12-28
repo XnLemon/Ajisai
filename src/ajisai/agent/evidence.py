@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Literal
+from dataclasses import dataclass, field, fields
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ajisai.agent.policy import RetrievalPolicy
 from ajisai.agent.state import EvidenceRecord, ResearchState
 from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.powercontext_bridge import PowerContextBridge
@@ -56,6 +57,7 @@ class EvidencePipelineConfig:
     pool_k: int = 10
     expand_queries: bool = False
     rerank: bool = False
+    retrieval_prior_guard: bool = False
     evidence_replan: bool = False
     replan_acceptance_gate: bool = True
     conditional_expand: bool = False
@@ -65,6 +67,26 @@ class EvidencePipelineConfig:
     decision_temperature: float = 0.0
     max_preview_chars: int = 1400
     trace_retrieval: bool = False
+
+    @classmethod
+    def from_policy(cls, policy: RetrievalPolicy, **overrides: Any) -> EvidencePipelineConfig:
+        """Build a pipeline config from a RetrievalPolicy while preserving explicit ablation flags."""
+        allowed = {f.name for f in fields(cls)}
+        kwargs: dict[str, Any] = {
+            "top_k": policy.top_k,
+            "pool_k": policy.pool_k,
+            "max_preview_chars": policy.max_preview_chars,
+            "expand_queries": policy.expand_queries,
+            "rerank": policy.rerank,
+            "retrieval_prior_guard": policy.retrieval_prior_guard,
+            "evidence_replan": policy.evidence_replan,
+            "replan_acceptance_gate": policy.replan_acceptance_gate,
+            "extract_evidence": policy.extract_evidence,
+        }
+        for key, value in overrides.items():
+            if key in allowed:
+                kwargs[key] = value
+        return cls(**kwargs)
 
 
 @dataclass
@@ -137,6 +159,23 @@ async def _propose_queries(
         temperature=temperature,
     )
     return [q.strip() for q in plan.queries if q.strip()][:2]
+
+
+def apply_retrieval_prior_guard(
+    ranked: list[SourceAnchor],
+    orig_pool: list[SourceAnchor],
+    *,
+    top_k: int,
+) -> list[SourceAnchor]:
+    """Preserve the #1 upstream retrieval hit in slot `top_k` if LLM reranking dropped it."""
+    if top_k < 3 or len(ranked) < top_k or not orig_pool:
+        return list(ranked)
+    top = list(ranked[:top_k])
+    prior = orig_pool[0]
+    if prior.source_id in {a.source_id for a in top}:
+        return list(ranked)
+    rest = [a for a in ranked[top_k:] if a.source_id != prior.source_id]
+    return [*top[: top_k - 1], prior, top[top_k - 1], *rest]
 
 
 def _merge_unique_anchors(
@@ -444,6 +483,10 @@ async def retrieve_and_extract_evidence(
                 temperature=config.decision_temperature,
                 max_preview_chars=config.max_preview_chars,
             )
+            if config.retrieval_prior_guard:
+                round1_ranked = apply_retrieval_prior_guard(
+                    round1_ranked, pool, top_k=top_k
+                )
         else:
             round1_ranked = list(pool)
 

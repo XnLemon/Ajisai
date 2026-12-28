@@ -22,6 +22,7 @@ from ajisai.agent.evidence import (
 from ajisai.agent.evidence import (
     QueryProposal as _QueryProposal,
 )
+from ajisai.agent.policy import route_retrieval_policy
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_text
 from ajisai.memory.local_index import LocalIndexStore
@@ -427,10 +428,11 @@ async def run_qasper_arm(
     llm: LLMProvider,
     settings: Settings,
     top_k: int = 5,
+    pool_k: int | None = None,
     conditional_expand: bool = False,
     evidence_replan: bool = True,
     replan_acceptance_gate: bool = True,
-    extract_evidence: bool = True,
+    extract_evidence: bool | None = None,
     allow_unanswerable: bool = False,
 ) -> SynthesisOutcome:
     """Compare flat naive_rag vs fixed_pipeline vs ajisai_agent over one full-text CS paper."""
@@ -496,6 +498,15 @@ async def run_qasper_arm(
     synthesis_context = ""
 
     if arm == "ajisai_agent":
+        policy = route_retrieval_policy(
+            question,
+            multi_paper=False,
+            top_k=top_k,
+            explicit_extract=extract_evidence,
+            pool_k_override=pool_k,
+            evidence_replan=evidence_replan,
+            replan_acceptance_gate=replan_acceptance_gate,
+        )
         pipe_res = await retrieve_and_extract_evidence(
             query=question,
             project_id=proj.project_id,
@@ -503,16 +514,10 @@ async def run_qasper_arm(
             llm=llm,
             context_title=paper_title,
             kind="paper",
-            config=EvidencePipelineConfig(
-                top_k=top_k,
-                pool_k=max(top_k * 2, 10),
-                expand_queries=True,
+            config=EvidencePipelineConfig.from_policy(
+                policy,
                 conditional_expand=conditional_expand,
                 trace_retrieval=True,
-                rerank=True,
-                evidence_replan=evidence_replan,
-                replan_acceptance_gate=replan_acceptance_gate,
-                extract_evidence=extract_evidence,
                 decision_temperature=0.0,
             ),
         )

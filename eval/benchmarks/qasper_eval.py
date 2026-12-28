@@ -27,9 +27,10 @@ async def run_qasper_benchmark(
     llm: LLMProvider,
     base_settings: Settings,
     top_k: int = 5,
+    pool_k: int | None = None,
     conditional_expand: bool = False,
     evidence_replan: bool = True,
-    extract_evidence: bool = True,
+    extract_evidence: bool | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> SuiteReport:
     """Evaluate naive_rag vs fixed_pipeline vs ajisai_agent over QASPER CS full-text papers."""
@@ -55,6 +56,7 @@ async def run_qasper_benchmark(
                         llm=llm,
                         settings=arm_settings,
                         top_k=top_k,
+                        pool_k=pool_k,
                         conditional_expand=conditional_expand,
                         evidence_replan=evidence_replan,
                         extract_evidence=extract_evidence,
@@ -156,9 +158,12 @@ async def run_qasper_benchmark(
         suite="qasper",
         metadata={
             "answer_f1": "answer body excluding inline citation markers (v2)",
+            "pool_k": pool_k if pool_k is not None else max(10, top_k * 2),
+            "retrieval_prior_guard": True,
             "conditional_expand": conditional_expand,
             "evidence_replan": evidence_replan,
-            "extract_evidence": extract_evidence,
+            "extract_evidence": extract_evidence if extract_evidence is not None else False,
+            "adaptive_policy": True,
         },
         dataset_source=dataset_source,
         model_name=llm.model_name,

@@ -172,7 +172,11 @@ def qasper(
         False, "--conditional-expand", help="Check FTS evidence before expanding the query."
     ),
     no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
-    no_extraction: bool = typer.Option(False, "--no-extraction", help="Answer from raw anchors only."),
+    extract_evidence: bool | None = typer.Option(
+        None,
+        "--extract-evidence/--no-extraction",
+        help="Override adaptive retrieval policy for pre-synthesis fact extraction.",
+    ),
     limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
     arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
     dataset: Path | None = typer.Option(None, "--dataset", help="Local qasper-dev-v0.3.json file."),
@@ -191,7 +195,7 @@ def qasper(
             cases=cases,
             conditional_expand=conditional_expand,
             evidence_replan=not no_replan,
-            extract_evidence=not no_extraction,
+            extract_evidence=extract_evidence,
             dataset_source=source,
             arms=selected_arms,
             llm=llm,
@@ -208,7 +212,11 @@ def peerqa(
         False, "--conditional-expand", help="Check FTS evidence before expanding the query."
     ),
     no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
-    no_extraction: bool = typer.Option(False, "--no-extraction", help="Answer from raw anchors only."),
+    extract_evidence: bool | None = typer.Option(
+        None,
+        "--extract-evidence/--no-extraction",
+        help="Override adaptive retrieval policy for pre-synthesis fact extraction.",
+    ),
     answerable_only: bool = typer.Option(False, "--answerable-only", help="Exclude unanswerable questions."),
     limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
     arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
@@ -239,7 +247,7 @@ def peerqa(
             base_settings=settings,
             conditional_expand=conditional_expand,
             evidence_replan=not no_replan,
-            extract_evidence=not no_extraction,
+            extract_evidence=extract_evidence,
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )

@@ -28,9 +28,10 @@ async def run_peerqa_benchmark(
     llm: LLMProvider,
     base_settings: Settings,
     top_k: int = 5,
+    pool_k: int | None = None,
     conditional_expand: bool = False,
     evidence_replan: bool = True,
-    extract_evidence: bool = True,
+    extract_evidence: bool | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> SuiteReport:
     """Evaluate naive_rag vs fixed_pipeline vs ajisai_agent over PeerQA full-text papers."""
@@ -60,6 +61,7 @@ async def run_peerqa_benchmark(
                         llm=llm,
                         settings=arm_settings,
                         top_k=top_k,
+                        pool_k=pool_k,
                         conditional_expand=conditional_expand,
                         evidence_replan=evidence_replan,
                         extract_evidence=extract_evidence,
@@ -165,9 +167,12 @@ async def run_peerqa_benchmark(
         suite="peerqa",
         metadata={
             "answer_f1": "answer body excluding inline citation markers (answerable cases only)",
+            "pool_k": pool_k if pool_k is not None else max(10, top_k * 2),
+            "retrieval_prior_guard": True,
             "conditional_expand": conditional_expand,
             "evidence_replan": evidence_replan,
-            "extract_evidence": extract_evidence,
+            "extract_evidence": extract_evidence if extract_evidence is not None else False,
+            "adaptive_policy": True,
             "answerable_count": sum(1 for c in cases if c.answerable),
             "unanswerable_count": sum(1 for c in cases if not c.answerable),
         },

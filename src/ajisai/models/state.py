@@ -38,6 +38,35 @@ class RoundMetrics(BaseModel):
     replan_accepted: bool | None = None
 
 
+class MemoryPolicy(BaseModel):
+    """Controls when scoped long-term memory participates in planning, retrieval, generation, and persistence."""
+
+    scenario: Literal[
+        "single_paper_first_turn",
+        "workspace_followup",
+        "multi_paper_research",
+    ] = "multi_paper_research"
+    use_for_planning: bool = True
+    use_for_retrieval: bool = True
+    use_for_generation: bool = True
+    persist_findings: bool = True
+
+
+class RetrievalPolicy(BaseModel):
+    """Adaptive retrieval configuration selected per task complexity."""
+
+    profile: Literal["single_paper_qa", "multi_paper_synthesis"] = "single_paper_qa"
+    top_k: int = 5
+    pool_k: int = 10
+    max_preview_chars: int = 1400
+    expand_queries: bool = True
+    rerank: bool = True
+    retrieval_prior_guard: bool = True
+    evidence_replan: bool = True
+    replan_acceptance_gate: bool = True
+    extract_evidence: bool = False
+
+
 class ResearchState(BaseModel):
     """Unified state object maintained deterministically across the agent research loop."""
 
@@ -49,6 +78,8 @@ class ResearchState(BaseModel):
     executed_queries: list[str] = Field(default_factory=list)
     visited_papers: list[str] = Field(default_factory=list)
     round_metrics: list[RoundMetrics] = Field(default_factory=list)
+    memory_policy: MemoryPolicy | None = None
+    retrieval_policy: RetrievalPolicy | None = None
     stop_reason: str = ""
 
     @classmethod
