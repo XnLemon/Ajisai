@@ -154,6 +154,7 @@ export default function App() {
   const streamCleanupRef = useRef<(() => void) | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const demoCancelRef = useRef(false);
+  const cancelledTurnIdsRef = useRef<Set<string>>(new Set());
   const demoPdfBlobRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -650,6 +651,7 @@ export default function App() {
     stopActiveStream();
     setIsRunning(false);
     if (!activeTurn) return;
+    cancelledTurnIdsRef.current.add(activeTurn.turn_id);
 
     if (!demoMode && activeTurn.run?.run_id) {
       try {
@@ -743,6 +745,27 @@ export default function App() {
         locale: "zh-CN",
         extract_evidence: extractEvidence,
       });
+
+      if (cancelledTurnIdsRef.current.has(turnId)) {
+        cancelledTurnIdsRef.current.delete(turnId);
+        try {
+          const cancelled = await api.cancelRun(initialRun.run_id);
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId ? { ...t, run: cancelled, status: "cancelled" } : t,
+            ),
+          );
+          setRuns((prev) => [cancelled, ...prev.filter((r) => r.run_id !== cancelled.run_id)]);
+        } catch {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId ? { ...t, run: initialRun, status: "cancelled" } : t,
+            ),
+          );
+        }
+        setIsRunning(false);
+        return;
+      }
 
       setTurns((prev) =>
         prev.map((t) => (t.turn_id === turnId ? { ...t, run: initialRun } : t)),
