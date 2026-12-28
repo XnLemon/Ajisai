@@ -127,6 +127,21 @@ def evidence_recall_at_k(
     return scores
 
 
+def evidence_ranking_scores(
+    anchors: list[SourceAnchor], gold_evidences: list[str]
+) -> dict[str, float]:
+    """Score first-hit rank separately from paragraph coverage at a fixed depth of five."""
+    gold = [g for g in gold_evidences if g.strip() and not g.startswith("FLOAT SELECTED")]
+    if not gold:
+        return {}
+    rank = next(
+        (i for i, a in enumerate(anchors[:5], 1)
+         if any(evidence_passage_matches(a.text, g) for g in gold)),
+        None,
+    )
+    return {"hit@1": float(rank == 1), "mrr@5": round(1 / rank, 4) if rank else 0.0}
+
+
 async def evaluate_alce_grounding(
     *,
     llm: LLMProvider | None,

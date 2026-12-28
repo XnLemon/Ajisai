@@ -11,6 +11,7 @@ from ajisai.providers.base import LLMProvider
 from eval.datasets.qasper import QasperCase
 from eval.metrics import (
     best_token_f1,
+    evidence_ranking_scores,
     evidence_recall_at_k,
     summarize_arm,
 )
@@ -26,6 +27,9 @@ async def run_qasper_benchmark(
     llm: LLMProvider,
     base_settings: Settings,
     top_k: int = 5,
+    conditional_expand: bool = False,
+    evidence_replan: bool = True,
+    extract_evidence: bool = True,
     on_progress: Callable[[str], None] | None = None,
 ) -> SuiteReport:
     """Evaluate naive_rag vs fixed_pipeline vs ajisai_agent over QASPER CS full-text papers."""
@@ -51,6 +55,9 @@ async def run_qasper_benchmark(
                         llm=llm,
                         settings=arm_settings,
                         top_k=top_k,
+                        conditional_expand=conditional_expand,
+                        evidence_replan=evidence_replan,
+                        extract_evidence=extract_evidence,
                     )
                     rec_scores = evidence_recall_at_k(
                         outcome.recalled_anchors, case.gold_evidences, ks=(1, 3, 5)
@@ -74,6 +81,7 @@ async def run_qasper_benchmark(
 
                     metrics = {
                         **rec_scores,
+                        **evidence_ranking_scores(outcome.recalled_anchors, case.gold_evidences),
                         "section_attribution": sec_hit,
                         "answer_f1": ans_f1,
                         "answer_f1_with_citations": best_token_f1(outcome.answer_text, case.gold_answers),
@@ -86,6 +94,19 @@ async def run_qasper_benchmark(
                         "recalled_sections": [a.section_path for a in outcome.recalled_anchors],
                         "gold_sections": case.gold_sections,
                     }
+                    if stages := outcome.retrieval_stages:
+                        details["retrieval_trace"] = {
+                            "queries": outcome.retrieval_queries,
+                            "stages": {k: [a.source_id for a in v] for k, v in stages.items()},
+                            "sections": {a.source_id: a.section_path for v in stages.values() for a in v},
+                            "scores": {
+                                k: {
+                                    **evidence_recall_at_k(v, case.gold_evidences, ks=(1, 3, 5, len(v))),
+                                    **evidence_ranking_scores(v, case.gold_evidences),
+                                }
+                                for k, v in stages.items() if v
+                            },
+                        }
                     if outcome.round1_anchors:
                         r1_scores = evidence_recall_at_k(
                             outcome.round1_anchors, case.gold_evidences, ks=(5,)
@@ -133,7 +154,12 @@ async def run_qasper_benchmark(
 
     return SuiteReport(
         suite="qasper",
-        metadata={"answer_f1": "answer body excluding inline citation markers (v2)"},
+        metadata={
+            "answer_f1": "answer body excluding inline citation markers (v2)",
+            "conditional_expand": conditional_expand,
+            "evidence_replan": evidence_replan,
+            "extract_evidence": extract_evidence,
+        },
         dataset_source=dataset_source,
         model_name=llm.model_name,
         arms=arms,

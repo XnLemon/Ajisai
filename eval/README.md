@@ -103,3 +103,23 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 | **Ajisai Agent** | **100.0%** | **75.0%** | **75.0%** | **8.5** | **98.2s** |
 
 > 相比早期 arXiv 长超时版本（`243.0s`），端到端平均耗时下降 **60%**。局限说明：当前样本量较小（`n=2`），ALCE 为同模型评判，且 `naive_rag` 因 arXiv-only 长句检索易触发限流而未纳入对比；正式论文实验需扩充至 `n=15–30` 并引入跨模型评委。
+
+### QASPER 排序诊断
+
+默认主动扩展查询。加上 `--conditional-expand` 后，先判断原问题的 FTS 前五条是否充分，按需扩展，最后统一重排。两条路径判断证据的时机也不同，因此不能把差值全部归因于查询扩展。
+
+```sh
+uv run python -m eval.run qasper --arms ajisai_agent -n 6 -o eval/results/expanded.json
+uv run python -m eval.run qasper --arms ajisai_agent -n 6 --conditional-expand -o eval/results/conditional.json
+```
+
+报告中的 `details.retrieval_trace` 保存查询、各阶段有序锚点 ID、章节和分数。条件路径的 `round1_top` 是未重排的 FTS 结果。主动路径的这一项已重排。`hit@1` 衡量第一条是否匹配任一标注段落，`mrr@5` 取前五条中首次匹配排名的倒数，无命中计零。两者沿用 Recall 的段落匹配规则。未标注有效段落时不计算这两项。
+
+### 单向重排、无提取层
+
+`--no-extraction` 直接使用原文作答。`--no-replan` 同时跳过充分性评估和第二轮检索。以下命令分别运行两种策略，独立执行会重新生成首轮查询和排名。已发布的[配对实验](../docs/benchmarks/qasper-replan-50.md)复用了同一份首轮排序。
+
+```sh
+uv run python -m eval.run qasper --arms ajisai_agent -n 50 --no-extraction --no-replan -o eval/results/off.json
+uv run python -m eval.run qasper --arms ajisai_agent -n 50 --no-extraction -o eval/results/on.json
+```

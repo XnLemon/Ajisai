@@ -53,6 +53,7 @@ class EvidencePipelineConfig:
     original_query_weight: float = 1.35
     decision_temperature: float = 0.0
     max_preview_chars: int = 1400
+    trace_retrieval: bool = False
 
 
 @dataclass
@@ -69,6 +70,8 @@ class EvidencePipelineResult:
     ok_calls: int = 0
     replan_count: int = 0
     replan_reason: str = ""
+    stages: dict[str, list[SourceAnchor]] = field(default_factory=dict)
+    queries: dict[str, list[str]] = field(default_factory=dict)
 
     def format_for_synthesis(self) -> str:
         """Render extracted structured facts (when present) ahead of verbatim source anchors."""
@@ -146,6 +149,7 @@ async def _rerank_candidates(
     *,
     context_title: str = "",
     temperature: float = 0.0,
+    missing_info: str = "",
     max_preview_chars: int = 1400,
 ) -> list[SourceAnchor]:
     if len(candidates) <= 1:
@@ -154,6 +158,8 @@ async def _rerank_candidates(
         f"[{a.source_id}] (§{a.section_path}): {a.text[:max_preview_chars]}" for a in candidates
     )
     header = f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
+    if missing_info:
+        header += f"\nEvidence gap from the first pass: {missing_info}"
     reranked = await llm.structured_output(
         [
             ChatMessage(role="system", content=ANCHOR_RERANK_SYSTEM_PROMPT),
@@ -294,6 +300,13 @@ async def retrieve_and_extract_evidence(
     fetch_limit = pool_k if (config.rerank or config.evidence_replan) else top_k
     pool = await _fetch_pool(initial_queries, [1.0] * len(initial_queries), fetch_limit)
 
+    if config.trace_retrieval:
+        result.queries["initial"] = [query, *initial_queries]
+        result.stages["fts"] = await local_index.search_anchors_fts(
+            project_id, query, kind=kind, doc_ids=doc_ids, limit=pool_k
+        )
+        result.stages["initial_pool"] = pool
+
     if config.conditional_expand:
         round1_top = pool[:top_k]
         result.round1_anchors = round1_top
@@ -315,8 +328,11 @@ async def retrieve_and_extract_evidence(
                 result.tool_calls += len(rewritten)
                 result.ok_calls += len(rewritten)
                 pool2 = await _fetch_pool(rewritten, [1.15] * len(rewritten), pool_k)
+                if config.trace_retrieval:
+                    result.queries["replan"] = [query, *rewritten]
+                    result.stages["second_pool"] = pool2
                 candidate_pool = _merge_unique_anchors(
-                    pool2, round1_top, limit=max(pool_k, top_k * 2)
+                    pool2, round1_top, limit=pool_k + top_k
                 )
 
         if config.rerank and len(candidate_pool) > 1:
@@ -324,6 +340,7 @@ async def retrieve_and_extract_evidence(
                 llm,
                 query,
                 candidate_pool,
+                missing_info=result.replan_reason,
                 context_title=context_title,
                 temperature=config.decision_temperature,
                 max_preview_chars=config.max_preview_chars,
@@ -369,14 +386,18 @@ async def retrieve_and_extract_evidence(
                 result.tool_calls += len(rewritten)
                 result.ok_calls += len(rewritten)
                 pool2 = await _fetch_pool(rewritten, [1.15] * len(rewritten), pool_k)
+                if config.trace_retrieval:
+                    result.queries["replan"] = [query, *rewritten]
+                    result.stages["second_pool"] = pool2
                 merged_pool = _merge_unique_anchors(
-                    pool2, round1_top, limit=max(pool_k, top_k * 2)
+                    pool2, round1_top, limit=pool_k + top_k
                 )
                 if config.rerank and len(merged_pool) > 1:
                     ranked2 = await _rerank_candidates(
                         llm,
                         query,
                         merged_pool,
+                        missing_info=result.replan_reason,
                         context_title=context_title,
                         temperature=config.decision_temperature,
                         max_preview_chars=config.max_preview_chars,
@@ -385,6 +406,11 @@ async def retrieve_and_extract_evidence(
                     ranked2 = merged_pool
                 final_anchors = ranked2[:top_k]
 
+    if config.trace_retrieval:
+        result.stages["round1_top"] = round1_top
+        if result.replan_count:
+            result.stages["merged"] = candidate_pool if config.conditional_expand else merged_pool
+        result.stages["final"] = final_anchors
     result.anchors = final_anchors
     if config.extract_evidence and final_anchors:
         result.evidence_items = await extract_evidence_items(

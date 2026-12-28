@@ -423,6 +423,24 @@ async def test_qasper_replan_triggers_only_when_round1_misses_evidence(tmp_path:
     assert agent_res.metrics["recall@5"] == 1.0
     assert "Missing quantitative" in agent_res.details["replan_reason"]
 
+    baseline = await run_qasper_benchmark(
+        cases=[case],
+        dataset_source="test",
+        arms=["ajisai_agent"],
+        llm=_MissRound1LLM(),
+        base_settings=settings,
+        top_k=3,
+        evidence_replan=False,
+        extract_evidence=False,
+    )
+    first = baseline.cases[0]
+    assert first.completed and first.replan_count == 0
+    assert first.metrics["recall@5"] == 0.0
+    assert "extracted_evidence_count" not in first.details
+    assert first.details["retrieval_trace"]["stages"]["final"] == (
+        agent_res.details["retrieval_trace"]["stages"]["round1_top"]
+    )
+
 
 async def test_citeme_backward_reference_trace_recovers_foundational_paper() -> None:
     from eval.runners import run_citeme_ajisai_agent

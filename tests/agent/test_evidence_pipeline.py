@@ -350,3 +350,27 @@ async def test_rerank_and_sufficiency_see_mid_chunk_evidence_past_360_chars(tmp_
     assert res2.replan_count == 1
     assert llm_replan.rerank_calls == 1
     assert res2.anchors[0].section_path == "Network"
+
+
+async def test_full_second_pool_preserves_first_pass_evidence(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock
+
+    store, proj, anchors = await _seed_index(tmp_path)
+    # The second retrieval fills every slot with distinct new passages.
+    fresh = [
+        anchors[0].model_copy(update={"source_id": f"ajisai:paper:new:p1:c{i:04d}:12345678"})
+        for i in range(10)
+    ]
+    store.search_anchors_multi_rrf = AsyncMock(side_effect=[anchors[:2], fresh])
+    result = await retrieve_and_extract_evidence(
+        query="annotation protocol",
+        project_id=proj.project_id,
+        local_index=store,
+        llm=_EvidenceLLM(sufficient_round1=False),
+        config=EvidencePipelineConfig(
+            top_k=2, expand_queries=True, rerank=True, evidence_replan=True, trace_retrieval=True
+        ),
+    )
+    assert {a.source_id for a in result.stages["merged"]} == {
+        a.source_id for a in [*anchors[:2], *fresh]
+    }

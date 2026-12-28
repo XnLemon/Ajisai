@@ -162,6 +162,8 @@ class SynthesisOutcome:
     round1_anchors: list[SourceAnchor] = field(default_factory=list)
     replan_reason: str = ""
     extracted_evidence_count: int = 0
+    retrieval_stages: dict[str, list[SourceAnchor]] = field(default_factory=dict)
+    retrieval_queries: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _flat_chunk_text(text: str, *, chunk_chars: int = 1200) -> list[str]:
@@ -399,6 +401,9 @@ async def run_qasper_arm(
     llm: LLMProvider,
     settings: Settings,
     top_k: int = 5,
+    conditional_expand: bool = False,
+    evidence_replan: bool = True,
+    extract_evidence: bool = True,
 ) -> SynthesisOutcome:
     """Compare flat naive_rag vs fixed_pipeline vs ajisai_agent over one full-text CS paper."""
     started = time.perf_counter()
@@ -474,9 +479,11 @@ async def run_qasper_arm(
                 top_k=top_k,
                 pool_k=max(top_k * 2, 10),
                 expand_queries=True,
+                conditional_expand=conditional_expand,
+                trace_retrieval=True,
                 rerank=True,
-                evidence_replan=True,
-                extract_evidence=True,
+                evidence_replan=evidence_replan,
+                extract_evidence=extract_evidence,
                 decision_temperature=0.0,
             ),
         )
@@ -555,6 +562,8 @@ async def run_qasper_arm(
         round1_anchors=round1_top,
         replan_reason=replan_reason,
         extracted_evidence_count=extracted_count,
+        retrieval_stages=pipe_res.stages if arm == "ajisai_agent" else {},
+        retrieval_queries=pipe_res.queries if arm == "ajisai_agent" else {},
     )
 
 

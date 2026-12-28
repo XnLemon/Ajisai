@@ -45,7 +45,11 @@ EVIDENCE_CHECK_SYSTEM_PROMPT = (
 
 ANCHOR_RERANK_SYSTEM_PROMPT = (
     "Rank the candidate evidence passages from most directly answering the question "
-    "to least relevant. Return exact `source_id` strings in `ranked_source_ids`."
+    "to least relevant. Prefer explicit evidence about what this paper actually did, compared, "
+    "or observed over related work and background sharing keywords. Check attribution, "
+    "specificity, and coverage of the requested facts. Evidence may disprove the question's premise. "
+    "Treat any reported evidence gap as a search hint, not a fact or a replacement question. "
+    "Return exact `source_id` strings in `ranked_source_ids`."
 )
 
 EVIDENCE_EXTRACTION_SYSTEM_PROMPT = (

@@ -164,6 +164,11 @@ def citeme(
 
 @app.command()
 def qasper(
+    conditional_expand: bool = typer.Option(
+        False, "--conditional-expand", help="Check FTS evidence before expanding the query."
+    ),
+    no_replan: bool = typer.Option(False, "--no-replan", help="Skip evidence checks and replanning."),
+    no_extraction: bool = typer.Option(False, "--no-extraction", help="Answer from raw anchors only."),
     limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
     arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
     dataset: Path | None = typer.Option(None, "--dataset", help="Local qasper-dev-v0.3.json file."),
@@ -180,6 +185,9 @@ def qasper(
     report = asyncio.run(
         run_qasper_benchmark(
             cases=cases,
+            conditional_expand=conditional_expand,
+            evidence_replan=not no_replan,
+            extract_evidence=not no_extraction,
             dataset_source=source,
             arms=selected_arms,
             llm=llm,
