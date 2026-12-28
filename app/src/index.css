@@ -1,16 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  /* Sunbeam-inspired: Warm ink on paper, one yellow, flat chrome and raised layers */
+  /* Sunbeam Light — Warm ink on paper, one yellow, flat chrome and raised layers */
   --paper: #FAF8F4;
   --chrome: #F3F0E9;
   --stone: #EFECE4;
   --raised: #FFFFFF;
 
   --ink: #1C1917;
-  --ink-secondary: #57534E;
-  --ink-tertiary: #8A837A;
+  --ink-2: #57534E;
+  --ink-3: #8A837A;
   --hairline: #E7E2D8;
+  --hover: #E7E2D8;
+  --strike: #CFC7B8;
 
   --sunbeam: #E5A00D;
   --sunbeam-tint: #FEF7E0;
@@ -21,6 +23,83 @@
 
   --rust: #B4532A;
   --rust-tint: #FDF2EC;
+
+  --btn-bg: #1C1917;
+  --btn-fg: #FAF8F4;
+  --btn-hover: #35302C;
+
+  --scrim: rgba(28, 25, 23, 0.22);
+  --thumb: #D8D1C5;
+  --thumb-hover: #BDB4A5;
+
+  --raised-border: rgba(28, 25, 23, 0.09);
+  --raised-shadow:
+    0 1px 2px rgba(28, 25, 23, 0.04),
+    0 8px 24px rgba(28, 25, 23, 0.05);
+  --drawer-shadow-l: 0 12px 36px rgba(28, 25, 23, 0.14);
+  --drawer-shadow-r: -12px 0 36px rgba(28, 25, 23, 0.14);
+}
+
+:root[data-theme="dark"] {
+  /* Sunbeam Dark — Warm charcoal & parchment, one gold, calm low-glare elevation */
+  --paper: #161513;
+  --chrome: #1D1B18;
+  --stone: #272420;
+  --raised: #22201C;
+
+  --ink: #F2EFE9;
+  --ink-2: #B8B1A6;
+  --ink-3: #8B847A;
+  --hairline: #2E2B26;
+  --hover: #2E2B26;
+  --strike: #5A544B;
+
+  --sunbeam: #F0B429;
+  --sunbeam-tint: rgba(240, 180, 41, 0.16);
+  --sunbeam-ink: #F6CB65;
+
+  --moss: #52B398;
+  --moss-tint: rgba(82, 179, 152, 0.15);
+
+  --rust: #E07A54;
+  --rust-tint: rgba(224, 122, 84, 0.15);
+
+  --btn-bg: #F2EFE9;
+  --btn-fg: #161513;
+  --btn-hover: #DFD9CE;
+
+  --scrim: rgba(0, 0, 0, 0.52);
+  --thumb: #3D3831;
+  --thumb-hover: #524B42;
+
+  --raised-border: rgba(242, 239, 233, 0.10);
+  --raised-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 10px 28px rgba(0, 0, 0, 0.35);
+  --drawer-shadow-l: 0 12px 36px rgba(0, 0, 0, 0.45);
+  --drawer-shadow-r: -12px 0 36px rgba(0, 0, 0, 0.45);
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-chrome: var(--chrome);
+  --color-stone: var(--stone);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-hairline: var(--hairline);
+  --color-hover: var(--hover);
+  --color-sunbeam: var(--sunbeam);
+  --color-sunbeam-tint: var(--sunbeam-tint);
+  --color-sunbeam-ink: var(--sunbeam-ink);
+  --color-moss: var(--moss);
+  --color-moss-tint: var(--moss-tint);
+  --color-rust: var(--rust);
+  --color-rust-tint: var(--rust-tint);
+  --color-btn: var(--btn-bg);
+  --color-btn-fg: var(--btn-fg);
+  --color-btn-hover: var(--btn-hover);
 }
 
 * {
@@ -41,6 +120,11 @@ body,
   line-height: 1.55;
 }
 
+::selection {
+  background: var(--sunbeam-tint);
+  color: var(--ink);
+}
+
 .font-editorial {
   font-family: "Iowan Old Style", "Charter", "Songti SC", "STSong", "Noto Serif SC",
     Georgia, serif;
@@ -53,10 +137,8 @@ body,
 /* Two materials, one rule: flat chrome/paper vs raised floating layers */
 .surface-raised {
   background: var(--raised);
-  border: 1px solid rgba(28, 25, 23, 0.09);
-  box-shadow:
-    0 1px 2px rgba(28, 25, 23, 0.04),
-    0 8px 24px rgba(28, 25, 23, 0.05);
+  border: 1px solid var(--raised-border);
+  box-shadow: var(--raised-shadow);
 }
 
 /* Always-visible keyboard focus */
@@ -81,12 +163,12 @@ input:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #D8D1C5;
+  background: var(--thumb);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #BDB4A5;
+  background: var(--thumb-hover);
 }
 
 @keyframes pulse-soft {

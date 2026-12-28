@@ -30,7 +30,6 @@ export function PdfCanvasViewer({
   const [error, setError] = useState<string | null>(null);
   const [docVersion, setDocVersion] = useState(0);
 
-  // Track container width for crisp responsive scaling
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -44,7 +43,6 @@ export function PdfCanvasViewer({
     return () => ro.disconnect();
   }, []);
 
-  // Load PDF document
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -77,7 +75,6 @@ export function PdfCanvasViewer({
     };
   }, [url]);
 
-  // Render active page to HiDPI canvas
   useEffect(() => {
     const doc = pdfDocRef.current;
     const canvas = canvasRef.current;
@@ -136,57 +133,56 @@ export function PdfCanvasViewer({
   const safePage = numPages > 0 ? Math.min(Math.max(page, 1), numPages) : page;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#F3F0E9]">
-      {/* Scrollable canvas stage */}
+    <div className="flex h-full min-h-0 flex-col bg-chrome">
       <div ref={containerRef} className="flex-1 overflow-auto p-4">
         {loading && (
-          <div className="flex h-full items-center justify-center gap-2 text-[12.5px] text-[#57534E]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#8A837A]" />
+          <div className="flex h-full items-center justify-center gap-2 text-[12.5px] text-ink-2">
+            <Loader2 className="h-4 w-4 animate-spin text-ink-3" />
             <span>正在加载 PDF...</span>
           </div>
         )}
 
         {!loading && error && (
-          <div className="mx-auto mt-10 max-w-sm rounded-xl border border-[#E7E2D8] bg-white p-4 text-center text-[12.5px] text-[#B4532A]">
-            <div className="font-medium text-[#1C1917]">无法内嵌预览此 PDF</div>
-            <p className="mt-1 text-[12px] text-[#57534E]">{error}</p>
-            <p className="mt-1.5 text-[11.5px] text-[#8A837A]">可点击右上角「外部打开」查看原文件</p>
+          <div className="mx-auto mt-10 max-w-sm rounded-xl border border-hairline bg-raised p-4 text-center text-[12.5px] text-rust">
+            <div className="font-medium text-ink">无法内嵌预览此 PDF</div>
+            <p className="mt-1 text-[12px] text-ink-2">{error}</p>
+            <p className="mt-1.5 text-[11.5px] text-ink-3">可点击右上角「外部打开」查看原文件</p>
           </div>
         )}
 
         <div className={`flex justify-center ${loading || error ? "hidden" : ""}`}>
+          {/* Keep authentic white paper sheet for PDF legibility even in dark mode */}
           <canvas
             ref={canvasRef}
-            className="surface-raised block rounded-sm bg-white"
+            className="block rounded-sm border border-hairline bg-white shadow-[0_6px_20px_rgba(0,0,0,0.16)]"
           />
         </div>
       </div>
 
-      {/* Minimal Sunbeam bottom control strip */}
-      <div className="flex items-center justify-between border-t border-[#E7E2D8] bg-white px-4 py-2 text-[12px] text-[#57534E]">
+      <div className="flex items-center justify-between border-t border-hairline bg-raised px-4 py-2 text-[12px] text-ink-2">
         <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={safePage <= 1 || numPages === 0}
             onClick={() => onPageChange(Math.max(1, safePage - 1))}
-            className="rounded-md p-1 transition hover:bg-[#F3F0E9] hover:text-[#1C1917] disabled:opacity-35"
+            className="rounded-md p-1 transition hover:bg-chrome hover:text-ink disabled:opacity-35"
             aria-label="上一页"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <span className="font-mono-meta min-w-[56px] text-center text-[11.5px] text-[#1C1917]">
+          <span className="font-mono-meta min-w-[56px] text-center text-[11.5px] text-ink">
             {numPages > 0 ? `${safePage} / ${numPages}` : "—"}
           </span>
           <button
             type="button"
             disabled={numPages === 0 || safePage >= numPages}
             onClick={() => onPageChange(Math.min(numPages, safePage + 1))}
-            className="rounded-md p-1 transition hover:bg-[#F3F0E9] hover:text-[#1C1917] disabled:opacity-35"
+            className="rounded-md p-1 transition hover:bg-chrome hover:text-ink disabled:opacity-35"
             aria-label="下一页"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-          {rendering && <Loader2 className="ml-1 h-3 w-3 animate-spin text-[#8A837A]" />}
+          {rendering && <Loader2 className="ml-1 h-3 w-3 animate-spin text-ink-3" />}
         </div>
 
         <div className="flex items-center gap-1">
@@ -194,7 +190,7 @@ export function PdfCanvasViewer({
             type="button"
             disabled={zoom <= 0.75}
             onClick={() => setZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
-            className="rounded-md p-1 transition hover:bg-[#F3F0E9] hover:text-[#1C1917] disabled:opacity-35"
+            className="rounded-md p-1 transition hover:bg-chrome hover:text-ink disabled:opacity-35"
             aria-label="缩小"
           >
             <Minus className="h-3.5 w-3.5" />
@@ -202,7 +198,7 @@ export function PdfCanvasViewer({
           <button
             type="button"
             onClick={() => setZoom(1.0)}
-            className="font-mono-meta min-w-[44px] rounded px-1 py-0.5 text-center text-[11px] text-[#57534E] hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+            className="font-mono-meta min-w-[44px] rounded px-1 py-0.5 text-center text-[11px] text-ink-2 hover:bg-chrome hover:text-ink"
             title="重置缩放"
           >
             {Math.round(zoom * 100)}%
@@ -211,7 +207,7 @@ export function PdfCanvasViewer({
             type="button"
             disabled={zoom >= 2.0}
             onClick={() => setZoom((z) => Math.min(2.0, Math.round((z + 0.15) * 100) / 100))}
-            className="rounded-md p-1 transition hover:bg-[#F3F0E9] hover:text-[#1C1917] disabled:opacity-35"
+            className="rounded-md p-1 transition hover:bg-chrome hover:text-ink disabled:opacity-35"
             aria-label="放大"
           >
             <Plus className="h-3.5 w-3.5" />

@@ -18,6 +18,7 @@ import {
   searchDemoPapers,
 } from "./lib/demoData.ts";
 import { isTauriRuntime, pickLocalPaperFile, subscribeNativeFileDrop } from "./lib/tauri.ts";
+import { useTheme } from "./lib/theme.ts";
 import type {
   ChatTurn,
   DraftDocument,
@@ -58,6 +59,12 @@ export default function App() {
 
   // Default pure 2-pane (Workspace + Chat); 3rd pane opens on demand only
   const [inspector, setInspector] = useState<InspectorState | null>(null);
+  const {
+    preference: themePreference,
+    resolvedTheme,
+    setPreference: setThemePreference,
+    toggleLightDark,
+  } = useTheme();
 
   // Responsive viewport breakpoints & sidebar toggle
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -817,11 +824,11 @@ export default function App() {
       : "w-[clamp(380px,36vw,440px)]";
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[#FAF8F4] text-[#1C1917]">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-paper text-ink">
       {/* Scrim backdrop for overlay sidebars/drawers */}
       {(sidebarIsOverlay && sidebarOpen) || (inspectorIsOverlay && inspector) ? (
         <div
-          className="fixed inset-0 z-30 bg-[#1C1917]/20"
+          className="fixed inset-0 z-30 bg-[var(--scrim)]"
           onClick={() => {
             if (inspectorIsOverlay && inspector) setInspector(null);
             if (sidebarIsOverlay && sidebarOpen) setSidebarOpen(false);
@@ -841,6 +848,10 @@ export default function App() {
           demoMode={demoMode}
           health={health}
           apiBaseUrl={apiBaseUrl}
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
+          onSetThemePreference={setThemePreference}
+          onToggleTheme={toggleLightDark}
           isOverlay={sidebarIsOverlay}
           onCollapse={() => setSidebarOpen(false)}
           onSelectProject={(pid) => void handleSelectProject(pid)}
@@ -875,6 +886,8 @@ export default function App() {
         acceptedEdits={acceptedEdits}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={toggleLightDark}
         onQuestionChange={setQuestion}
         onToggleAction={toggleAction}
         onSubmit={(override) => void handleSubmit(override)}

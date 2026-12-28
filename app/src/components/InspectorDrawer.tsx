@@ -240,7 +240,6 @@ export function InspectorDrawer({
   };
 
   const visiblePapers = searchResults ?? papers;
-
   const isPdfView = state.mode === "pdf" && Boolean(state.pdfTarget);
   const pdfBaseUrl = state.pdfTarget ? state.pdfTarget.url.split("#")[0] : "";
   const pdfCurrentPage =
@@ -248,14 +247,14 @@ export function InspectorDrawer({
 
   return (
     <aside
-      className={`flex h-full shrink-0 flex-col border-l border-[#E7E2D8] bg-white transition-[width] duration-150 ${
+      className={`flex h-full shrink-0 flex-col border-l border-hairline bg-raised transition-[width] duration-150 ${
         isOverlay
-          ? "fixed inset-y-0 right-0 z-40 w-[min(94vw,540px)] shadow-[-12px_0_36px_rgba(28,25,23,0.14)]"
+          ? "fixed inset-y-0 right-0 z-40 w-[min(94vw,540px)] shadow-[var(--drawer-shadow-r)]"
           : widthClass ?? (isPdfView ? "w-[clamp(440px,44vw,560px)]" : "w-[clamp(360px,36vw,440px)]")
       }`}
     >
       {/* Header tabs */}
-      <div className="flex items-center justify-between gap-2 border-b border-[#E7E2D8] px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-hairline px-4 py-2.5">
         <div role="tablist" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs
             .filter((t) => t.show)
@@ -269,9 +268,7 @@ export function InspectorDrawer({
                   aria-selected={active}
                   onClick={() => onChangeMode(t.id, false)}
                   className={`shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition ${
-                    active
-                      ? "bg-[#F3F0E9] text-[#1C1917]"
-                      : "text-[#8A837A] hover:bg-[#FAF8F4] hover:text-[#1C1917]"
+                    active ? "bg-chrome text-ink" : "text-ink-3 hover:bg-paper hover:text-ink"
                   }`}
                 >
                   {t.label}
@@ -282,7 +279,7 @@ export function InspectorDrawer({
         <button
           type="button"
           onClick={onClose}
-          className="shrink-0 rounded-md p-1 text-[#8A837A] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+          className="shrink-0 rounded-md p-1 text-ink-3 transition hover:bg-chrome hover:text-ink"
           aria-label="关闭侧栏"
         >
           <X className="h-4 w-4" />
@@ -294,13 +291,13 @@ export function InspectorDrawer({
         {/* EMBEDDED PDF PREVIEW */}
         {isPdfView && state.pdfTarget && (
           <div className="flex h-full min-h-0 flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2D8] bg-[#FAF8F4] px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-paper px-4 py-2.5">
               <div className="min-w-0 flex-1 basis-[180px]">
-                <div className="truncate text-[12.5px] font-semibold text-[#1C1917]">
+                <div className="truncate text-[12.5px] font-semibold text-ink">
                   {state.pdfTarget.title}
                 </div>
                 {state.pdfTarget.subtitle && (
-                  <div className="truncate text-[11px] text-[#8A837A]">
+                  <div className="truncate text-[11px] text-ink-3">
                     {state.pdfTarget.subtitle}
                   </div>
                 )}
@@ -314,15 +311,15 @@ export function InspectorDrawer({
                       onChangePdfPage(parsed);
                     }
                   }}
-                  className="flex items-center gap-1 rounded-md border border-[#E7E2D8] bg-white px-2 py-0.5 text-[11.5px] text-[#57534E]"
+                  className="flex items-center gap-1 rounded-md border border-hairline bg-raised px-2 py-0.5 text-[11.5px] text-ink-2"
                 >
-                  <span className="font-mono-meta text-[#8A837A]">p.</span>
+                  <span className="font-mono-meta text-ink-3">p.</span>
                   <input
                     type="number"
                     min={1}
                     value={pageInput}
                     onChange={(e) => setPageInput(e.target.value)}
-                    className="font-mono-meta w-9 bg-transparent text-center text-[#1C1917] outline-none"
+                    className="font-mono-meta w-9 bg-transparent text-center text-ink outline-none"
                     aria-label="跳转页码"
                   />
                 </form>
@@ -331,7 +328,7 @@ export function InspectorDrawer({
                     href={state.pdfTarget.externalUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-[#E7E2D8] bg-white px-2 py-1 text-[11.5px] text-[#57534E] transition hover:border-[#1C1917]/30 hover:text-[#1C1917]"
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-raised px-2 py-1 text-[11.5px] text-ink-2 transition hover:border-ink/30 hover:text-ink"
                   >
                     <ExternalLink className="h-3 w-3" />
                     外部打开
@@ -346,6 +343,7 @@ export function InspectorDrawer({
             />
           </div>
         )}
+
         {/* PAPER VIEW */}
         {state.mode === "paper" && (
           <>
@@ -360,35 +358,35 @@ export function InspectorDrawer({
             {!draft || state.showImport ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">
+                  <h2 className="font-editorial text-[18px] font-medium text-ink">
                     放入论文草稿
                   </h2>
                   {draft && (
                     <button
                       type="button"
                       onClick={() => onChangeMode("paper", false)}
-                      className="text-[12px] text-[#8A837A] hover:text-[#1C1917]"
+                      className="text-[12px] text-ink-3 hover:text-ink"
                     >
                       返回阅读
                     </button>
                   )}
                 </div>
-                <p className="text-[12.5px] text-[#57534E]">
+                <p className="text-[12.5px] text-ink-2">
                   支持 PDF / Markdown / TXT，也可以直接将文件拖入主对话窗口。
                 </p>
 
                 {importError && (
-                  <div className="rounded-lg bg-[#FDF2EC] px-3 py-2 text-[12px] text-[#B4532A]">
+                  <div className="rounded-lg bg-rust-tint px-3 py-2 text-[12px] text-rust">
                     {importError}
                   </div>
                 )}
 
-                <div className="space-y-2 border-t border-[#E7E2D8] pt-4">
+                <div className="space-y-2 border-t border-hairline pt-4">
                   <button
                     type="button"
                     disabled={isImporting}
                     onClick={handleChooseFile}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1C1917] px-4 py-2 text-[13px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-btn px-4 py-2 text-[13px] font-medium text-btn-fg transition hover:bg-btn-hover disabled:opacity-50"
                   >
                     <FileUp className="h-4 w-4" />
                     {isImporting ? "正在解析..." : "选择本地文件"}
@@ -397,16 +395,16 @@ export function InspectorDrawer({
                     <button
                       type="button"
                       onClick={() => setPasteMode((v) => !v)}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] py-2 text-[12.5px] text-[#1C1917] transition hover:bg-[#F3F0E9]"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline bg-paper py-2 text-[12.5px] text-ink transition hover:bg-chrome"
                     >
-                      <ClipboardPaste className="h-3.5 w-3.5 text-[#57534E]" />
+                      <ClipboardPaste className="h-3.5 w-3.5 text-ink-2" />
                       粘贴文本
                     </button>
                     <button
                       type="button"
                       disabled={isImporting}
                       onClick={onLoadSample}
-                      className="flex-1 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] py-2 text-[12.5px] text-[#57534E] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+                      className="flex-1 rounded-lg border border-hairline bg-paper py-2 text-[12.5px] text-ink-2 transition hover:bg-chrome hover:text-ink"
                     >
                       载入示例论文
                     </button>
@@ -420,19 +418,19 @@ export function InspectorDrawer({
                       value={pasteTitle}
                       onChange={(e) => setPasteTitle(e.target.value)}
                       placeholder="标题（可选）"
-                      className="w-full rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] px-3 py-1.5 text-[13px] text-[#1C1917] focus:border-[#1C1917]"
+                      className="w-full rounded-lg border border-hairline bg-paper px-3 py-1.5 text-[13px] text-ink focus:border-ink"
                     />
                     <textarea
                       rows={8}
                       value={pasteContent}
                       onChange={(e) => setPasteContent(e.target.value)}
                       placeholder={"# 论文标题\n\n## 1. 引言\n粘贴正文..."}
-                      className="font-mono-meta w-full resize-none rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] p-3 text-[12px] text-[#1C1917] focus:border-[#1C1917]"
+                      className="font-mono-meta w-full resize-none rounded-lg border border-hairline bg-paper p-3 text-[12px] text-ink focus:border-ink"
                     />
                     <button
                       type="submit"
                       disabled={isImporting || !pasteContent.trim()}
-                      className="w-full rounded-lg bg-[#1C1917] py-1.5 text-[12.5px] font-medium text-[#FAF8F4] disabled:opacity-40"
+                      className="w-full rounded-lg bg-btn py-1.5 text-[12.5px] font-medium text-btn-fg disabled:opacity-40"
                     >
                       解析并导入
                     </button>
@@ -441,12 +439,12 @@ export function InspectorDrawer({
               </div>
             ) : (
               <div>
-                <div className="mb-3 flex items-start justify-between gap-2 border-b border-[#E7E2D8] pb-3.5">
+                <div className="mb-3 flex items-start justify-between gap-2 border-b border-hairline pb-3.5">
                   <div className="min-w-0">
-                    <h2 className="font-editorial text-[18px] leading-snug font-medium text-[#1C1917]">
+                    <h2 className="font-editorial text-[18px] leading-snug font-medium text-ink">
                       {draft.title}
                     </h2>
-                    <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#8A837A]">
+                    <div className="mt-1 flex items-center gap-2 text-[11.5px] text-ink-3">
                       <span>{draft.sections.length} 个章节</span>
                       <span>·</span>
                       <span>
@@ -463,7 +461,7 @@ export function InspectorDrawer({
                       <button
                         type="button"
                         onClick={() => onPreviewDraftPdf(draft, 1)}
-                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#1C1917] underline decoration-[#E7E2D8] underline-offset-4 hover:decoration-[#E5A00D]"
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-ink underline decoration-hairline underline-offset-4 hover:decoration-sunbeam"
                       >
                         <FileText className="h-3.5 w-3.5" />
                         原 PDF
@@ -472,24 +470,23 @@ export function InspectorDrawer({
                     <button
                       type="button"
                       onClick={() => onChangeMode("paper", true)}
-                      className="shrink-0 text-[12px] text-[#8A837A] hover:text-[#1C1917]"
+                      className="shrink-0 text-[12px] text-ink-3 hover:text-ink"
                     >
                       更换
                     </button>
                   </div>
                 </div>
 
-                {/* Accepted edits action bar */}
                 {acceptedCount > 0 && (
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#ECF5F1] px-3 py-2 text-[12px]">
-                    <span className="font-medium text-[#2B6E5B]">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-moss-tint px-3 py-2 text-[12px]">
+                    <span className="font-medium text-moss">
                       已采纳 {acceptedCount} 处修改
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={onExportMergedMarkdown}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#2B6E5B]/25 bg-white px-2 py-1 text-[11.5px] font-medium text-[#1C1917] transition hover:border-[#2B6E5B]"
+                        className="inline-flex items-center gap-1 rounded-md border border-moss/30 bg-raised px-2 py-1 text-[11.5px] font-medium text-ink transition hover:border-moss"
                       >
                         <Download className="h-3 w-3" />
                         导出 .md
@@ -498,7 +495,7 @@ export function InspectorDrawer({
                         type="button"
                         disabled={isSavingDraft}
                         onClick={() => void onSaveRevisedDraft()}
-                        className="inline-flex items-center gap-1 rounded-md bg-[#1C1917] px-2.5 py-1 text-[11.5px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-md bg-btn px-2.5 py-1 text-[11.5px] font-medium text-btn-fg transition hover:bg-btn-hover disabled:opacity-50"
                       >
                         {isSavingDraft ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -530,16 +527,16 @@ export function InspectorDrawer({
                         }}
                         className={`rounded-lg py-2 transition ${
                           isHighlighted
-                            ? "border-l-2 border-[#E5A00D] bg-[#FEF7E0]/45 pl-3 pr-2"
+                            ? "border-l-2 border-sunbeam bg-sunbeam-tint/60 pl-3 pr-2"
                             : accepted
-                              ? "border-l-2 border-[#2B6E5B] bg-[#ECF5F1]/45 pl-3 pr-2"
+                              ? "border-l-2 border-moss bg-moss-tint/60 pl-3 pr-2"
                               : ""
                         }`}
                       >
                         <div className="mb-1.5 flex items-center justify-between gap-2">
-                          <h3 className="text-[13px] font-semibold text-[#1C1917]">
+                          <h3 className="text-[13px] font-semibold text-ink">
                             {sec.title}
-                            <span className="font-mono-meta ml-2 text-[10.5px] font-normal text-[#8A837A]">
+                            <span className="font-mono-meta ml-2 text-[10.5px] font-normal text-ink-3">
                               p.{sec.page_start}
                             </span>
                           </h3>
@@ -548,7 +545,7 @@ export function InspectorDrawer({
                               <button
                                 type="button"
                                 onClick={() => onUndoAcceptedEdit(sec.title)}
-                                className="inline-flex items-center gap-0.5 text-[#2B6E5B] hover:underline"
+                                className="inline-flex items-center gap-0.5 text-moss hover:underline"
                               >
                                 <Undo2 className="h-3 w-3" />
                                 撤销
@@ -559,15 +556,15 @@ export function InspectorDrawer({
                               onClick={() => onToggleFocusSection(sec.title)}
                               className={
                                 isFocused
-                                  ? "font-medium text-[#713F12]"
-                                  : "text-[#8A837A] hover:text-[#1C1917]"
+                                  ? "font-medium text-sunbeam-ink"
+                                  : "text-ink-3 hover:text-ink"
                               }
                             >
                               {isFocused ? "已设为焦点" : "聚焦提问"}
                             </button>
                           </div>
                         </div>
-                        <p className="text-[13px] leading-[1.75] whitespace-pre-wrap text-[#57534E]">
+                        <p className="text-[13px] leading-[1.75] whitespace-pre-wrap text-ink-2">
                           {displayText}
                         </p>
                       </section>
@@ -582,22 +579,22 @@ export function InspectorDrawer({
         {/* PAPERS / REFERENCES VIEW */}
         {state.mode === "papers" && (
           <div className="space-y-4">
-            <div className="border-b border-[#E7E2D8] pb-3">
-              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">参考文献</h2>
-              <p className="mt-0.5 text-[12px] text-[#8A837A]">
+            <div className="border-b border-hairline pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-ink">参考文献</h2>
+              <p className="mt-0.5 text-[12px] text-ink-3">
                 管理当前工作区已入库文献，或检索 arXiv / OpenAlex / S2 补充入库
               </p>
             </div>
 
             <form onSubmit={handleSearchSubmit} className="flex gap-1.5">
-              <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] px-2.5 py-1.5 focus-within:border-[#1C1917]">
-                <Search className="h-3.5 w-3.5 shrink-0 text-[#8A837A]" />
+              <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-hairline bg-paper px-2.5 py-1.5 focus-within:border-ink">
+                <Search className="h-3.5 w-3.5 shrink-0 text-ink-3" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="检索学术论文..."
-                  className="w-full bg-transparent text-[12.5px] text-[#1C1917] placeholder:text-[#8A837A]"
+                  className="w-full bg-transparent text-[12.5px] text-ink placeholder:text-ink-3"
                 />
                 {searchResults && (
                   <button
@@ -606,7 +603,7 @@ export function InspectorDrawer({
                       setSearchQuery("");
                       setSearchResults(null);
                     }}
-                    className="text-[#8A837A] hover:text-[#1C1917]"
+                    className="text-ink-3 hover:text-ink"
                     title="返回工作区文献"
                   >
                     <X className="h-3 w-3" />
@@ -616,19 +613,19 @@ export function InspectorDrawer({
               <button
                 type="submit"
                 disabled={isSearching}
-                className="shrink-0 rounded-lg bg-[#1C1917] px-3 py-1.5 text-[12px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-50"
+                className="shrink-0 rounded-lg bg-btn px-3 py-1.5 text-[12px] font-medium text-btn-fg transition hover:bg-btn-hover disabled:opacity-50"
               >
                 {isSearching ? "检索中" : "检索"}
               </button>
             </form>
 
             {paperError && (
-              <div className="rounded-lg bg-[#FDF2EC] px-3 py-2 text-[12px] text-[#B4532A]">
+              <div className="rounded-lg bg-rust-tint px-3 py-2 text-[12px] text-rust">
                 {paperError}
               </div>
             )}
 
-            <div className="flex items-center justify-between text-[11px] text-[#8A837A]">
+            <div className="flex items-center justify-between text-[11px] text-ink-3">
               <span>
                 {searchResults ? `检索结果（${searchResults.length}）` : `工作区文献（${papers.length}）`}
               </span>
@@ -639,27 +636,27 @@ export function InspectorDrawer({
                     setSearchQuery("");
                     setSearchResults(null);
                   }}
-                  className="hover:text-[#1C1917]"
+                  className="hover:text-ink"
                 >
                   查看全部已保存
                 </button>
               )}
             </div>
 
-            <div className="divide-y divide-[#E7E2D8] border-t border-[#E7E2D8]">
+            <div className="divide-y divide-hairline border-t border-hairline">
               {visiblePapers.length === 0 && (
-                <div className="py-8 text-center text-[12.5px] text-[#8A837A]">
+                <div className="py-8 text-center text-[12.5px] text-ink-3">
                   暂无文献，发起对话或使用上方检索框添加
                 </div>
               )}
               {visiblePapers.map((paper) => (
                 <article key={paper.paper_id} className="space-y-1.5 py-3.5">
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-[13px] leading-snug font-semibold text-[#1C1917]">
+                    <h3 className="text-[13px] leading-snug font-semibold text-ink">
                       {paper.title}
                     </h3>
                     {paper.ingested ? (
-                      <span className="font-mono-meta shrink-0 rounded bg-[#ECF5F1] px-1.5 py-0.5 text-[10px] font-medium text-[#2B6E5B]">
+                      <span className="font-mono-meta shrink-0 rounded bg-moss-tint px-1.5 py-0.5 text-[10px] font-medium text-moss">
                         已入库{paper.anchor_count > 0 ? ` · ${paper.anchor_count}` : ""}
                       </span>
                     ) : (
@@ -667,15 +664,15 @@ export function InspectorDrawer({
                         type="button"
                         disabled={ingestingId === paper.paper_id}
                         onClick={() => void handleIngest(paper.paper_id)}
-                        className="shrink-0 rounded-md border border-[#E7E2D8] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-[#1C1917] transition hover:border-[#1C1917] disabled:opacity-50"
+                        className="shrink-0 rounded-md border border-hairline bg-paper px-2 py-0.5 text-[11px] font-medium text-ink transition hover:border-ink disabled:opacity-50"
                       >
                         {ingestingId === paper.paper_id ? "入库中" : "入库"}
                       </button>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#8A837A]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-3">
                     {paper.authors.length > 0 && (
-                      <span className="truncate max-w-[240px]">
+                      <span className="max-w-[240px] truncate">
                         {paper.authors.slice(0, 3).join(", ")}
                         {paper.authors.length > 3 ? " et al." : ""}
                       </span>
@@ -685,7 +682,7 @@ export function InspectorDrawer({
                     <span className="font-mono-meta text-[10.5px]">{paper.source_provider}</span>
                   </div>
                   {paper.abstract && (
-                    <p className="line-clamp-3 text-[12px] leading-relaxed text-[#57534E]">
+                    <p className="line-clamp-3 text-[12px] leading-relaxed text-ink-2">
                       {paper.abstract}
                     </p>
                   )}
@@ -694,9 +691,9 @@ export function InspectorDrawer({
                       <button
                         type="button"
                         onClick={() => onPreviewPaperPdf(paper, 1)}
-                        className="inline-flex items-center gap-1 font-medium text-[#1C1917] underline decoration-[#E7E2D8] underline-offset-4 transition hover:decoration-[#E5A00D]"
+                        className="inline-flex items-center gap-1 font-medium text-ink underline decoration-hairline underline-offset-4 transition hover:decoration-sunbeam"
                       >
-                        <FileText className="h-3.5 w-3.5 text-[#57534E]" />
+                        <FileText className="h-3.5 w-3.5 text-ink-2" />
                         {paper.local_pdf_path || demoMode ? "预览 PDF" : "在线 PDF"}
                       </button>
                     )}
@@ -705,7 +702,7 @@ export function InspectorDrawer({
                         href={paper.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-[#8A837A] transition hover:text-[#1C1917]"
+                        className="inline-flex items-center gap-1 text-ink-3 transition hover:text-ink"
                       >
                         <ExternalLink className="h-3 w-3" />
                         主页
@@ -721,10 +718,10 @@ export function InspectorDrawer({
         {/* THINKING TRACE VIEW */}
         {state.mode === "thinking" && (
           <div className="space-y-4">
-            <div className="border-b border-[#E7E2D8] pb-3">
-              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">思考轨迹</h2>
+            <div className="border-b border-hairline pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-ink">思考轨迹</h2>
               {run?.metrics && (
-                <p className="font-mono-meta mt-1 text-[11.5px] text-[#8A837A]">
+                <p className="font-mono-meta mt-1 text-[11.5px] text-ink-3">
                   {(run.metrics.duration_ms / 1000).toFixed(1)}s · {run.metrics.papers_ingested} 篇入库 ·
                   重规划 {run.metrics.replan_count} 次 · 核验{" "}
                   {Math.round(run.metrics.traceability_rate * 100)}%
@@ -732,12 +729,12 @@ export function InspectorDrawer({
               )}
             </div>
 
-            <div className="space-y-3 border-l border-[#E7E2D8] pl-4">
+            <div className="space-y-3 border-l border-hairline pl-4">
               {traceEvents.map((evt) => {
                 const p = evt.payload;
                 if (evt.event_type === "run_started") {
                   return (
-                    <div key={evt.event_id} className="text-[12.5px] text-[#57534E]">
+                    <div key={evt.event_id} className="text-[12.5px] text-ink-2">
                       启动任务
                       {p.target_section ? ` · 聚焦 § ${String(p.target_section)}` : ""}
                     </div>
@@ -747,12 +744,12 @@ export function InspectorDrawer({
                   const queries = asStringArray(p.search_queries);
                   return (
                     <div key={evt.event_id} className="space-y-1.5 text-[12.5px]">
-                      <div className="font-semibold text-[#1C1917]">自主规划</div>
+                      <div className="font-semibold text-ink">自主规划</div>
                       {Boolean(p.objective) && (
-                        <p className="text-[#57534E]">{String(p.objective)}</p>
+                        <p className="text-ink-2">{String(p.objective)}</p>
                       )}
                       {queries.length > 0 && (
-                        <div className="font-mono-meta space-y-0.5 text-[11px] text-[#8A837A]">
+                        <div className="font-mono-meta space-y-0.5 text-[11px] text-ink-3">
                           {queries.map((q) => (
                             <div key={q}>→ {q}</div>
                           ))}
@@ -765,7 +762,7 @@ export function InspectorDrawer({
                   const tool = String(p.tool ?? "");
                   const query = (p.arguments as { query?: string } | undefined)?.query;
                   return (
-                    <div key={evt.event_id} className="text-[12.5px] text-[#57534E]">
+                    <div key={evt.event_id} className="text-[12.5px] text-ink-2">
                       调用 {TOOL_LABELS[tool] ?? tool}
                       {query ? ` “${query}”` : ""}
                     </div>
@@ -776,7 +773,7 @@ export function InspectorDrawer({
                   const summary = (p.summary as Record<string, unknown> | undefined) ?? {};
                   const count = summary.count ?? summary.anchor_count;
                   return (
-                    <div key={evt.event_id} className="text-[12.5px] text-[#2B6E5B]">
+                    <div key={evt.event_id} className="text-[12.5px] text-moss">
                       {TOOL_LABELS[tool] ?? tool}完成
                       {typeof count === "number" ? `（${count} 条）` : ""}
                     </div>
@@ -784,10 +781,10 @@ export function InspectorDrawer({
                 }
                 if (evt.event_type === "paper_ingested") {
                   return (
-                    <div key={evt.event_id} className="text-[12.5px] text-[#1C1917]">
+                    <div key={evt.event_id} className="text-[12.5px] text-ink">
                       已阅读《{String(p.title ?? p.paper_id ?? "")}》
                       {typeof p.anchor_count === "number" && (
-                        <span className="font-mono-meta ml-1.5 text-[11px] text-[#8A837A]">
+                        <span className="font-mono-meta ml-1.5 text-[11px] text-ink-3">
                           {p.anchor_count} 锚点
                         </span>
                       )}
@@ -799,12 +796,12 @@ export function InspectorDrawer({
                   const score = typeof p.coverage_score === "number" ? p.coverage_score : null;
                   return (
                     <div key={evt.event_id} className="space-y-1 text-[12.5px]">
-                      <div className={ok ? "font-medium text-[#2B6E5B]" : "font-medium text-[#713F12]"}>
+                      <div className={ok ? "font-medium text-moss" : "font-medium text-sunbeam-ink"}>
                         第 {String(p.round ?? "?")} 轮评估 · {ok ? "证据充足" : "存在缺口"}
                         {score !== null ? ` (${Math.round(score * 100)}%)` : ""}
                       </div>
                       {Boolean(p.reasoning) && (
-                        <p className="text-[12px] text-[#57534E]">{String(p.reasoning)}</p>
+                        <p className="text-[12px] text-ink-2">{String(p.reasoning)}</p>
                       )}
                     </div>
                   );
@@ -812,11 +809,11 @@ export function InspectorDrawer({
                 if (evt.event_type === "replan_triggered") {
                   return (
                     <div key={evt.event_id} className="space-y-1 text-[12.5px]">
-                      <div className="font-medium text-[#713F12]">
+                      <div className="font-medium text-sunbeam-ink">
                         重规划 · {String(p.action ?? "expand_search")}
                       </div>
                       {asStringArray(p.rewritten_queries).map((q) => (
-                        <div key={q} className="font-mono-meta text-[11px] text-[#8A837A]">
+                        <div key={q} className="font-mono-meta text-[11px] text-ink-3">
                           → {q}
                         </div>
                       ))}
@@ -825,7 +822,7 @@ export function InspectorDrawer({
                 }
                 if (evt.event_type === "run_completed") {
                   return (
-                    <div key={evt.event_id} className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#2B6E5B]">
+                    <div key={evt.event_id} className="flex items-center gap-1.5 text-[12.5px] font-medium text-moss">
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       完成
                     </div>
@@ -833,7 +830,7 @@ export function InspectorDrawer({
                 }
                 if (evt.event_type === "run_failed") {
                   return (
-                    <div key={evt.event_id} className="text-[12.5px] text-[#B4532A]">
+                    <div key={evt.event_id} className="text-[12.5px] text-rust">
                       失败：{String(p.error ?? "未知错误")}
                     </div>
                   );
@@ -847,10 +844,10 @@ export function InspectorDrawer({
         {/* COMPARE VIEW */}
         {state.mode === "compare" && (
           <div className="space-y-4">
-            <div className="border-b border-[#E7E2D8] pb-3">
-              <h2 className="font-editorial text-[18px] font-medium text-[#1C1917]">文献对比</h2>
+            <div className="border-b border-hairline pb-3">
+              <h2 className="font-editorial text-[18px] font-medium text-ink">文献对比</h2>
               {run?.compare?.summary && (
-                <p className="mt-1 text-[12.5px] text-[#57534E]">{run.compare.summary}</p>
+                <p className="mt-1 text-[12.5px] text-ink-2">{run.compare.summary}</p>
               )}
             </div>
 
@@ -858,33 +855,33 @@ export function InspectorDrawer({
               {(run?.compare?.rows ?? []).map((row) => (
                 <div
                   key={row.doc_id}
-                  className={`border-b border-[#E7E2D8] pb-3.5 ${
-                    row.is_user_draft ? "rounded-lg bg-[#FEF7E0]/65 px-3 pt-2.5" : ""
+                  className={`border-b border-hairline pb-3.5 ${
+                    row.is_user_draft ? "rounded-lg bg-sunbeam-tint px-3 pt-2.5" : ""
                   }`}
                 >
-                  <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold text-[#1C1917]">
+                  <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold text-ink">
                     {row.is_user_draft && (
-                      <span className="rounded bg-[#E5A00D] px-1.5 py-0.5 text-[10px] font-semibold text-[#1C1917]">
+                      <span className="rounded bg-sunbeam px-1.5 py-0.5 text-[10px] font-semibold text-[#1C1917]">
                         本文
                       </span>
                     )}
                     {row.title}
                   </div>
-                  <dl className="space-y-1 text-[12px] leading-relaxed text-[#57534E]">
+                  <dl className="space-y-1 text-[12px] leading-relaxed text-ink-2">
                     <div>
-                      <dt className="inline font-medium text-[#1C1917]">问题：</dt>
+                      <dt className="inline font-medium text-ink">问题：</dt>
                       <dd className="inline">{row.research_problem}</dd>
                     </div>
                     <div>
-                      <dt className="inline font-medium text-[#1C1917]">方法：</dt>
+                      <dt className="inline font-medium text-ink">方法：</dt>
                       <dd className="inline">{row.method}</dd>
                     </div>
                     <div>
-                      <dt className="inline font-medium text-[#1C1917]">指标：</dt>
+                      <dt className="inline font-medium text-ink">指标：</dt>
                       <dd className="inline">{row.metrics_and_results}</dd>
                     </div>
                     <div>
-                      <dt className="inline font-medium text-[#B4532A]">局限：</dt>
+                      <dt className="inline font-medium text-rust">局限：</dt>
                       <dd className="inline">{row.limitations}</dd>
                     </div>
                   </dl>
@@ -895,8 +892,8 @@ export function InspectorDrawer({
             {run?.compare?.key_differences_vs_draft &&
               run.compare.key_differences_vs_draft.length > 0 && (
                 <div className="pt-1">
-                  <div className="mb-1.5 text-[12px] font-semibold text-[#1C1917]">关键差异</div>
-                  <ul className="list-disc space-y-1 pl-4 text-[12.5px] leading-relaxed text-[#57534E]">
+                  <div className="mb-1.5 text-[12px] font-semibold text-ink">关键差异</div>
+                  <ul className="list-disc space-y-1 pl-4 text-[12.5px] leading-relaxed text-ink-2">
                     {run.compare.key_differences_vs_draft.map((d) => (
                       <li key={d}>{d}</li>
                     ))}
@@ -909,14 +906,14 @@ export function InspectorDrawer({
         {/* CITATION PROVENANCE VIEW */}
         {state.mode === "citation" && state.citation && (
           <div className="space-y-4">
-            <div className="border-b border-[#E7E2D8] pb-3">
-              <div className="font-mono-meta text-[11px] font-medium text-[#2B6E5B]">
+            <div className="border-b border-hairline pb-3">
+              <div className="font-mono-meta text-[11px] font-medium text-moss">
                 已核验引用锚点
               </div>
-              <h2 className="font-editorial mt-1 text-[18px] leading-snug font-medium text-[#1C1917]">
+              <h2 className="font-editorial mt-1 text-[18px] leading-snug font-medium text-ink">
                 {state.citation.doc_title}
               </h2>
-              <div className="mt-1 text-[12px] text-[#8A837A]">
+              <div className="mt-1 text-[12px] text-ink-3">
                 § {state.citation.section_path} · p.{state.citation.page_start}
                 {state.citation.page_end > state.citation.page_start
                   ? `-${state.citation.page_end}`
@@ -924,18 +921,18 @@ export function InspectorDrawer({
               </div>
             </div>
 
-            <blockquote className="border-l-2 border-[#2B6E5B] pl-3.5 text-[13.5px] leading-[1.8] italic text-[#1C1917]">
+            <blockquote className="border-l-2 border-moss pl-3.5 text-[13.5px] leading-[1.8] italic text-ink">
               “{state.citation.excerpt}”
             </blockquote>
 
-            <div className="font-mono-meta break-all text-[11px] text-[#8A837A]">
+            <div className="font-mono-meta break-all text-[11px] text-ink-3">
               {state.citation.source_id}
             </div>
 
             <button
               type="button"
               onClick={() => onPreviewCitationPdf(state.citation!)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C1917] px-3 py-1.5 text-[12px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C]"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-btn px-3 py-1.5 text-[12px] font-medium text-btn-fg transition hover:bg-btn-hover"
             >
               <FileText className="h-3.5 w-3.5" />
               在原 PDF 中定位（p.{state.citation.page_start}）

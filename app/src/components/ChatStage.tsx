@@ -7,10 +7,13 @@ import {
   Copy,
   FileText,
   Loader2,
+  Moon,
   PanelLeft,
   Paperclip,
+  Sun,
   X,
 } from "lucide-react";
+import type { ResolvedTheme } from "../lib/theme.ts";
 import type {
   ChatTurn,
   DraftDocument,
@@ -46,6 +49,8 @@ interface ChatStageProps {
   onDropBrowserFile: (file: File) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  resolvedTheme: ResolvedTheme;
+  onToggleTheme: () => void;
 }
 
 const ACTION_OPTIONS: Array<{ id: WorkflowAction; label: string }> = [
@@ -108,6 +113,8 @@ export function ChatStage({
   onDropBrowserFile,
   sidebarOpen,
   onToggleSidebar,
+  resolvedTheme,
+  onToggleTheme,
 }: ChatStageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [webDragOver, setWebDragOver] = useState(false);
@@ -138,7 +145,7 @@ export function ChatStage({
 
   return (
     <main
-      className="relative flex h-full min-w-0 flex-1 flex-col bg-[#FAF8F4]"
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-paper"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
@@ -159,19 +166,19 @@ export function ChatStage({
     >
       {/* Subtle drop overlay */}
       {activeDrag && (
-        <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#E5A00D] bg-[#FEF7E0]/75">
-          <div className="text-[14px] font-medium text-[#713F12]">松开即可放入论文草稿</div>
+        <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-sunbeam bg-sunbeam-tint/85">
+          <div className="text-[14px] font-medium text-sunbeam-ink">松开即可放入论文草稿</div>
         </div>
       )}
 
-      {/* Minimal top edge bar (keeps sidebar toggle accessible at all widths) */}
+      {/* Minimal top edge bar */}
       <header className="flex items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
         <div className="flex min-w-0 items-center gap-1.5">
           {!sidebarOpen && (
             <button
               type="button"
               onClick={onToggleSidebar}
-              className="shrink-0 rounded-md p-1.5 text-[#57534E] transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
+              className="shrink-0 rounded-md p-1.5 text-ink-2 transition hover:bg-stone hover:text-ink"
               title="展开工作区 (⌘B)"
               aria-label="展开工作区"
             >
@@ -182,14 +189,14 @@ export function ChatStage({
             <button
               type="button"
               onClick={() => onOpenPaper(false)}
-              className="inline-flex max-w-[min(360px,52vw)] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
+              className="inline-flex max-w-[min(360px,50vw)] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 transition hover:bg-stone hover:text-ink"
             >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-[#8A837A]" />
+              <FileText className="h-3.5 w-3.5 shrink-0 text-ink-3" />
               <span className="truncate">{draft.title}</span>
             </button>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5 text-[11.5px] text-[#8A837A]">
+        <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-ink-3">
           {hasConversation && draft && (
             <span className="font-mono-meta hidden sm:inline">{draft.sections.length} 节</span>
           )}
@@ -197,10 +204,25 @@ export function ChatStage({
             <button
               type="button"
               onClick={onOpenPapers}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-stone hover:text-ink"
             >
               <BookOpen className="h-3.5 w-3.5" />
               <span>文献 {paperCount}</span>
+            </button>
+          )}
+          {!sidebarOpen && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="rounded-md p-1.5 text-ink-3 transition hover:bg-stone hover:text-ink"
+              title={resolvedTheme === "dark" ? "切换浅色主题" : "切换深色主题"}
+              aria-label={resolvedTheme === "dark" ? "切换浅色主题" : "切换深色主题"}
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
             </button>
           )}
         </div>
@@ -211,25 +233,25 @@ export function ChatStage({
         <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col">
           {!hasConversation ? (
             <div className="flex flex-1 flex-col justify-center py-8 sm:py-12">
-              <h1 className="font-editorial text-[23px] leading-snug font-medium tracking-tight text-[#1C1917] sm:text-[30px] sm:leading-tight">
+              <h1 className="font-editorial text-[23px] leading-snug font-medium tracking-tight text-ink sm:text-[30px] sm:leading-tight">
                 {draft ? "你想打磨这篇论文的哪一部分？" : "放入你的论文，开始对话。"}
               </h1>
 
-              <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px] text-[#57534E]">
+              <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px] text-ink-2">
                 {draft ? (
                   <>
                     <button
                       type="button"
                       onClick={() => onOpenPaper(false)}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#EFECE4] px-2.5 py-1 text-[12.5px] font-medium text-[#1C1917] transition hover:bg-[#E7E2D8]"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-stone px-2.5 py-1 text-[12.5px] font-medium text-ink transition hover:bg-hover"
                     >
-                      <FileText className="h-3.5 w-3.5 text-[#57534E]" />
+                      <FileText className="h-3.5 w-3.5 text-ink-2" />
                       {draft.title}
                     </button>
                     <button
                       type="button"
                       onClick={() => onOpenPaper(true)}
-                      className="text-[12px] text-[#8A837A] underline decoration-[#E7E2D8] underline-offset-4 transition hover:text-[#1C1917]"
+                      className="text-[12px] text-ink-3 underline decoration-hairline underline-offset-4 transition hover:text-ink"
                     >
                       更换论文
                     </button>
@@ -238,7 +260,7 @@ export function ChatStage({
                   <button
                     type="button"
                     onClick={() => onOpenPaper(true)}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#EFECE4] px-2.5 py-1 text-[12.5px] font-medium text-[#1C1917] transition hover:bg-[#E7E2D8]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-stone px-2.5 py-1 text-[12.5px] font-medium text-ink transition hover:bg-hover"
                   >
                     <Paperclip className="h-3.5 w-3.5" />
                     放入 PDF / Markdown 论文
@@ -246,16 +268,16 @@ export function ChatStage({
                 )}
               </div>
 
-              <div className="mt-10 border-t border-[#E7E2D8]">
+              <div className="mt-10 border-t border-hairline">
                 {STARTER_PROMPTS.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
                     onClick={() => onSubmit(prompt)}
-                    className="group flex w-full items-center justify-between gap-4 border-b border-[#E7E2D8] py-3.5 text-left text-[13.5px] text-[#57534E] transition hover:text-[#1C1917]"
+                    className="group flex w-full items-center justify-between gap-4 border-b border-hairline py-3.5 text-left text-[13.5px] text-ink-2 transition hover:text-ink"
                   >
                     <span>{prompt}</span>
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8A837A] transition-transform group-hover:translate-x-0.5 group-hover:text-[#1C1917]" />
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
                   </button>
                 ))}
               </div>
@@ -276,14 +298,14 @@ export function ChatStage({
                 return (
                   <div
                     key={turn.turn_id}
-                    className={`space-y-6 ${turnIdx > 0 ? "border-t border-[#E7E2D8] pt-8" : ""}`}
+                    className={`space-y-6 ${turnIdx > 0 ? "border-t border-hairline pt-8" : ""}`}
                   >
                     {/* User message */}
                     <div className="flex justify-end">
-                      <div className="max-w-[82%] rounded-2xl bg-[#EFECE4] px-4 py-2.5 text-[14px] leading-relaxed text-[#1C1917]">
+                      <div className="max-w-[82%] rounded-2xl bg-stone px-4 py-2.5 text-[14px] leading-relaxed text-ink">
                         <div>{turn.task}</div>
                         {turn.focused_section && (
-                          <div className="mt-1 text-[11px] text-[#57534E]">
+                          <div className="mt-1 text-[11px] text-ink-2">
                             § {turn.focused_section}
                           </div>
                         )}
@@ -297,28 +319,28 @@ export function ChatStage({
                         <button
                           type="button"
                           onClick={() => onInspectTurnThinking(turn)}
-                          className="group inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md py-0.5 text-left text-[#57534E] transition hover:text-[#1C1917]"
+                          className="group inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md py-0.5 text-left text-ink-2 transition hover:text-ink"
                         >
                           <span
                             className={`h-2 w-2 rounded-full ${
                               turnRunning
-                                ? "animate-pulse-soft bg-[#E5A00D]"
+                                ? "animate-pulse-soft bg-sunbeam"
                                 : turn.status === "failed"
-                                  ? "bg-[#B4532A]"
-                                  : "bg-[#2B6E5B]"
+                                  ? "bg-rust"
+                                  : "bg-moss"
                             }`}
                           />
-                          <span className="font-medium text-[#1C1917]">
+                          <span className="font-medium text-ink">
                             {turnRunning ? liveThinkingLabel(turn.events) : "已完成思考"}
                           </span>
                           {!turnRunning && metrics && (
-                            <span className="font-mono-meta text-[11.5px] text-[#8A837A]">
+                            <span className="font-mono-meta text-[11.5px] text-ink-3">
                               {metrics.papers_ingested} 篇文献 ·{" "}
                               {metrics.replan_count > 0 ? `${metrics.replan_count} 次重规划 · ` : ""}
                               {(metrics.duration_ms / 1000).toFixed(1)}s
                             </span>
                           )}
-                          <span className="inline-flex items-center gap-0.5 text-[12px] text-[#8A837A] transition group-hover:text-[#713F12]">
+                          <span className="inline-flex items-center gap-0.5 text-[12px] text-ink-3 transition group-hover:text-sunbeam-ink">
                             查看详情
                             <ArrowRight className="h-3 w-3" />
                           </span>
@@ -327,7 +349,7 @@ export function ChatStage({
 
                       {/* Summary prose */}
                       {turn.run && (
-                        <p className="max-w-[68ch] text-[14.5px] leading-[1.75] text-[#1C1917]">
+                        <p className="max-w-[68ch] text-[14.5px] leading-[1.75] text-ink">
                           {turn.run.rewrite?.summary ||
                             turn.run.augment?.summary ||
                             turn.run.compare?.summary ||
@@ -338,7 +360,7 @@ export function ChatStage({
                       {/* Grounded Rewrite Suggestions */}
                       {rewriteEdits.length > 0 && (
                         <section className="space-y-1">
-                          <h2 className="text-[11.5px] font-semibold tracking-wide text-[#8A837A]">
+                          <h2 className="text-[11.5px] font-semibold tracking-wide text-ink-3">
                             改写建议
                           </h2>
                           {rewriteEdits.map((edit, idx) => {
@@ -349,13 +371,13 @@ export function ChatStage({
                             return (
                               <div
                                 key={`${turn.turn_id}_${edit.target_section}_${idx}`}
-                                className="border-t border-[#E7E2D8] py-4"
+                                className="border-t border-hairline py-4"
                               >
                                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                                   <button
                                     type="button"
                                     onClick={() => onJumpToSection(edit.target_section)}
-                                    className="text-[12.5px] font-semibold text-[#1C1917] underline decoration-[#E7E2D8] underline-offset-4 transition hover:decoration-[#E5A00D]"
+                                    className="text-[12.5px] font-semibold text-ink underline decoration-hairline underline-offset-4 transition hover:decoration-sunbeam"
                                   >
                                     § {edit.target_section}
                                   </button>
@@ -363,17 +385,17 @@ export function ChatStage({
                                     <button
                                       type="button"
                                       onClick={() => onJumpToSection(edit.target_section)}
-                                      className="text-[#8A837A] transition hover:text-[#1C1917]"
+                                      className="text-ink-3 transition hover:text-ink"
                                     >
                                       在论文中查看
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => void handleCopy(copyKey, edit.rewritten_text)}
-                                      className="inline-flex items-center gap-1 text-[#8A837A] transition hover:text-[#1C1917]"
+                                      className="inline-flex items-center gap-1 text-ink-3 transition hover:text-ink"
                                     >
                                       {copiedKey === copyKey ? (
-                                        <Check className="h-3.5 w-3.5 text-[#2B6E5B]" />
+                                        <Check className="h-3.5 w-3.5 text-moss" />
                                       ) : (
                                         <Copy className="h-3.5 w-3.5" />
                                       )}
@@ -384,8 +406,8 @@ export function ChatStage({
                                       onClick={() => onAcceptEdit(edit)}
                                       className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition ${
                                         accepted
-                                          ? "bg-[#ECF5F1] text-[#2B6E5B]"
-                                          : "bg-[#1C1917] text-[#FAF8F4] hover:bg-[#35302C]"
+                                          ? "bg-moss-tint text-moss"
+                                          : "bg-btn text-btn-fg hover:bg-btn-hover"
                                       }`}
                                     >
                                       {accepted && <Check className="h-3 w-3" />}
@@ -394,16 +416,14 @@ export function ChatStage({
                                   </div>
                                 </div>
 
-                                <p className="mb-2.5 text-[12.5px] leading-relaxed text-[#8A837A] line-through decoration-[#CFC7B8]">
+                                <p className="mb-2.5 text-[12.5px] leading-relaxed text-ink-3 line-through decoration-[var(--strike)]">
                                   {edit.original_excerpt}
                                 </p>
-                                <div className="border-l-2 border-[#2B6E5B] pl-3.5 text-[14px] leading-[1.78] text-[#1C1917]">
+                                <div className="border-l-2 border-moss pl-3.5 text-[14px] leading-[1.78] text-ink">
                                   {edit.rewritten_text}
                                 </div>
 
-                                <p className="mt-2.5 text-[12.5px] text-[#57534E]">
-                                  {edit.rationale}
-                                </p>
+                                <p className="mt-2.5 text-[12.5px] text-ink-2">{edit.rationale}</p>
 
                                 {edit.citations.length > 0 && (
                                   <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1">
@@ -412,7 +432,7 @@ export function ChatStage({
                                         key={cit.source_id}
                                         type="button"
                                         onClick={() => onOpenCitation(cit)}
-                                        className="font-mono-meta text-[11px] text-[#2B6E5B] underline decoration-[#2B6E5B]/35 underline-offset-4 transition hover:decoration-[#2B6E5B]"
+                                        className="font-mono-meta text-[11px] text-moss underline decoration-moss/35 underline-offset-4 transition hover:decoration-moss"
                                       >
                                         {cit.formatted}
                                       </button>
@@ -428,27 +448,27 @@ export function ChatStage({
                       {/* Augment Suggestions */}
                       {augmentItems.length > 0 && (
                         <section className="space-y-1">
-                          <h2 className="text-[11.5px] font-semibold tracking-wide text-[#8A837A]">
+                          <h2 className="text-[11.5px] font-semibold tracking-wide text-ink-3">
                             补充论据
                           </h2>
                           {augmentItems.map((item, idx) => (
                             <div
                               key={`${turn.turn_id}_aug_${idx}`}
-                              className="border-t border-[#E7E2D8] py-3.5"
+                              className="border-t border-hairline py-3.5"
                             >
                               <div className="mb-1 flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => onJumpToSection(item.target_section)}
-                                  className="text-[12.5px] font-semibold text-[#1C1917] hover:underline"
+                                  className="text-[12.5px] font-semibold text-ink hover:underline"
                                 >
                                   § {item.target_section}
                                 </button>
-                                <span className="rounded bg-[#FEF7E0] px-1.5 py-0.5 text-[11px] font-medium text-[#713F12]">
+                                <span className="rounded bg-sunbeam-tint px-1.5 py-0.5 text-[11px] font-medium text-sunbeam-ink">
                                   缺口：{item.gap_description}
                                 </span>
                               </div>
-                              <p className="text-[13.5px] leading-[1.7] text-[#57534E]">
+                              <p className="text-[13.5px] leading-[1.7] text-ink-2">
                                 {item.suggested_addition}
                               </p>
                               {item.citations.length > 0 && (
@@ -458,7 +478,7 @@ export function ChatStage({
                                       key={cit.source_id}
                                       type="button"
                                       onClick={() => onOpenCitation(cit)}
-                                      className="font-mono-meta text-[11px] text-[#2B6E5B] underline decoration-[#2B6E5B]/35 underline-offset-4 hover:decoration-[#2B6E5B]"
+                                      className="font-mono-meta text-[11px] text-moss underline decoration-moss/35 underline-offset-4 hover:decoration-moss"
                                     >
                                       {cit.formatted}
                                     </button>
@@ -477,35 +497,35 @@ export function ChatStage({
                             <button
                               type="button"
                               onClick={() => onInspectTurnCompare(turn)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[#1C1917] transition hover:border-[#1C1917]/30"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-raised px-3 py-1.5 text-[12.5px] font-medium text-ink transition hover:border-ink/30"
                             >
                               文献对比矩阵（{compareRows.length} 篇）
-                              <ArrowRight className="h-3.5 w-3.5 text-[#8A837A]" />
+                              <ArrowRight className="h-3.5 w-3.5 text-ink-3" />
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={onOpenPapers}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[#57534E] transition hover:border-[#1C1917]/30 hover:text-[#1C1917]"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-raised px-3 py-1.5 text-[12.5px] font-medium text-ink-2 transition hover:border-ink/30 hover:text-ink"
                           >
                             参考文献库（{paperCount}）
-                            <ArrowRight className="h-3.5 w-3.5 text-[#8A837A]" />
+                            <ArrowRight className="h-3.5 w-3.5 text-ink-3" />
                           </button>
                           {draft && (
                             <button
                               type="button"
                               onClick={() => onOpenPaper(false)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E2D8] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[#57534E] transition hover:border-[#1C1917]/30 hover:text-[#1C1917]"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-raised px-3 py-1.5 text-[12.5px] font-medium text-ink-2 transition hover:border-ink/30 hover:text-ink"
                             >
                               打开论文预览
-                              <ArrowRight className="h-3.5 w-3.5 text-[#8A837A]" />
+                              <ArrowRight className="h-3.5 w-3.5 text-ink-3" />
                             </button>
                           )}
                         </div>
                       )}
 
                       {turn.status === "failed" && (turn.error || turn.run?.error) && (
-                        <div className="rounded-lg bg-[#FDF2EC] px-3.5 py-2.5 text-[13px] text-[#B4532A]">
+                        <div className="rounded-lg bg-rust-tint px-3.5 py-2.5 text-[13px] text-rust">
                           {turn.error || turn.run?.error}
                         </div>
                       )}
@@ -520,7 +540,7 @@ export function ChatStage({
       </div>
 
       {/* Floating Raised Composer */}
-      <div className="border-t border-[#E7E2D8]/60 bg-[#FAF8F4] px-3 pt-2.5 pb-4 sm:px-6 sm:pt-3 sm:pb-5">
+      <div className="border-t border-hairline/70 bg-paper px-3 pt-2.5 pb-4 sm:px-6 sm:pt-3 sm:pb-5">
         <form
           onSubmit={handleFormSubmit}
           className="surface-raised mx-auto w-full max-w-[740px] rounded-2xl p-2.5 sm:p-3"
@@ -531,7 +551,7 @@ export function ChatStage({
                 <button
                   type="button"
                   onClick={() => onOpenPaper(false)}
-                  className="inline-flex max-w-[260px] items-center gap-1 rounded-md bg-[#F3F0E9] px-2 py-0.5 text-[11.5px] text-[#57534E] transition hover:bg-[#E7E2D8] hover:text-[#1C1917]"
+                  className="inline-flex max-w-[260px] items-center gap-1 rounded-md bg-chrome px-2 py-0.5 text-[11.5px] text-ink-2 transition hover:bg-hover hover:text-ink"
                 >
                   <FileText className="h-3 w-3 shrink-0" />
                   <span className="truncate">{draft.title}</span>
@@ -541,7 +561,7 @@ export function ChatStage({
                 <button
                   type="button"
                   onClick={onClearFocusSection}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#FEF7E0] px-2 py-0.5 text-[11.5px] font-medium text-[#713F12]"
+                  className="inline-flex items-center gap-1 rounded-md bg-sunbeam-tint px-2 py-0.5 text-[11.5px] font-medium text-sunbeam-ink"
                 >
                   <span>§ {focusedSection}</span>
                   <X className="h-3 w-3" />
@@ -565,7 +585,7 @@ export function ChatStage({
                 ? "针对论文继续追问，或直接拖入新稿..."
                 : "输入问题，或拖入 PDF / Markdown 论文..."
             }
-            className="w-full resize-none bg-transparent px-1 text-[14px] leading-relaxed text-[#1C1917] placeholder:text-[#8A837A]"
+            className="w-full resize-none bg-transparent px-1 text-[14px] leading-relaxed text-ink placeholder:text-ink-3"
           />
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -573,13 +593,13 @@ export function ChatStage({
               <button
                 type="button"
                 onClick={onPickOrImportFile}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-ink-2 transition hover:bg-chrome hover:text-ink"
               >
                 <Paperclip className="h-3.5 w-3.5" />
                 <span>放入论文</span>
               </button>
 
-              <span className="mx-0.5 hidden h-3.5 w-px bg-[#E7E2D8] sm:inline-block" />
+              <span className="mx-0.5 hidden h-3.5 w-px bg-hairline sm:inline-block" />
 
               <div role="group" aria-label="输出类型" className="flex items-center gap-0.5">
                 {ACTION_OPTIONS.map((opt) => {
@@ -591,8 +611,8 @@ export function ChatStage({
                       onClick={() => onToggleAction(opt.id)}
                       className={`shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium transition ${
                         active
-                          ? "bg-[#FEF7E0] text-[#713F12]"
-                          : "text-[#8A837A] hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+                          ? "bg-sunbeam-tint text-sunbeam-ink"
+                          : "text-ink-3 hover:bg-chrome hover:text-ink"
                       }`}
                     >
                       {opt.label}
@@ -605,7 +625,7 @@ export function ChatStage({
             <button
               type="submit"
               disabled={isRunning || !question.trim()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1C1917] text-[#FAF8F4] transition hover:bg-[#35302C] disabled:opacity-35"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover disabled:opacity-35"
               title="发送（Cmd/Ctrl + Enter）"
               aria-label="发送"
             >
@@ -618,7 +638,7 @@ export function ChatStage({
           </div>
 
           {runError && (
-            <div className="mt-2 rounded-lg bg-[#FDF2EC] px-2.5 py-1.5 text-[12px] text-[#B4532A]">
+            <div className="mt-2 rounded-lg bg-rust-tint px-2.5 py-1.5 text-[12px] text-rust">
               {runError}
             </div>
           )}
