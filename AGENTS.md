@@ -10,7 +10,7 @@
   - `agent/` & `workflows/`: planning/evaluation/replan state machine and paper workflows (`augment`, `compare`, `rewrite`).
   - `prompts/` & `locales/`: model-facing instructions/builders vs. user-facing bilingual catalogs (`docs/text-resources.md`).
   - `api/`, `service.py`, `cli.py`: application facade and REST+SSE / CLI entrypoints.
-- Future additions follow the same boundaries: `eval/` for thesis experiments, `app/` for Tauri Desktop & Android client. Do not over-abstract one-off scripts.
+- Future additions follow the same boundaries: `eval/` for thesis experiments, `desktop/` for Tauri v2 Desktop client. Do not over-abstract one-off scripts.
 - All repo diagrams, architecture figures, and benchmark plots use the workspace skill `.agents/skills/ajisai-figures/SKILL.md` ("Hydrangea Ink" SVG + 300-DPI PNG).
 
 ## 2. Testing Policy

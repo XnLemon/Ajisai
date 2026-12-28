@@ -37,7 +37,7 @@ Ajisai/
 │   ├── tools/                  # 联邦检索去重 / RRF 回归与受控工具测试
 │   └── text/                   # 双语词典契约与 CLI 渲染行为测试
 ├── eval/                       # 论文三组对照实验与指标评估脚本预留目录
-└── app/                        # (后续阶段) Tauri v2 Desktop + Android 客户端
+└── desktop/                    # Tauri v2 Desktop 客户端 (macOS / Windows)
 ```
 
 ---
