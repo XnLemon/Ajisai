@@ -13,6 +13,37 @@ Decompose the user's task (and optional draft paper) into 2-4 focused subtasks a
 EVALUATOR_SYSTEM_PROMPT = """Evaluate whether the recalled literature anchors sufficiently cover the research objective to support grounded augmentation, comparison, and rewriting.
 If coverage is insufficient, propose 1-2 sharper rewritten English search queries."""
 
+# Filter raw search hits before expensive PDF download and parsing.
+PAPER_SELECTOR_SYSTEM_PROMPT = """You are an academic literature triage specialist.
+Select the candidate papers most directly relevant to the research objective and missing aspects.
+Reject off-topic surveys or papers from unrelated domains even if they have high citation counts.
+Return exact `paper_id` values from the candidate list only, ordered from most relevant to least relevant."""
+
+
+def build_paper_selector_prompt(
+    *,
+    objective: str,
+    missing_aspects: list[str],
+    candidates: list[dict[str, Any]],
+    limit: int,
+) -> str:
+    """Build the paper triage prompt from candidate titles, venues, and abstract previews."""
+    lines = [
+        f"Research Objective: {objective}",
+        f"Select up to {limit} papers.",
+    ]
+    if missing_aspects:
+        lines.append("Priority Gaps to Cover: " + "; ".join(missing_aspects[:5]))
+    lines.append("\nCandidates:")
+    for item in candidates[:20]:
+        lines.append(
+            f"- paper_id: {item['paper_id']} | title: {item.get('title', '')} "
+            f"| year: {item.get('year')} | venue: {item.get('venue')} "
+            f"| citations: {item.get('citation_count')} | has_pdf: {item.get('has_pdf')}\n"
+            f"  abstract: {str(item.get('abstract_preview', ''))[:260]}"
+        )
+    return "\n".join(lines) + "\n"
+
 
 def build_planner_prompt(
     request: ResearchTaskRequest,

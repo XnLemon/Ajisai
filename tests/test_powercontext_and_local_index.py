@@ -233,3 +233,13 @@ async def test_powercontext_bridge_fail_open_falls_back_to_local_index(tmp_path:
     assert bundle.backend == "local_fallback"
     assert len(bundle.anchors) == 1
     assert "citation grounding" in bundle.anchors[0].text
+
+    # Bilingual query (Chinese task + English planner terms) must still hit English paper anchors
+    bilingual = await store.search_anchors_fts(
+        "proj_offline",
+        "针对相关工作章节调研文献智能体与引用核验 citation grounding verification",
+        kind="paper",
+        limit=5,
+    )
+    assert len(bilingual) == 1
+    assert bilingual[0].kind == "paper"

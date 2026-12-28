@@ -23,24 +23,66 @@ from ajisai.models.domain import (
     utc_now,
 )
 
-_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_\u4e00-\u9fff]+")
+_FTS_ASCII_RE = re.compile(r"[A-Za-z0-9_]{2,}")
+_FTS_CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_FTS_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "into",
+        "over",
+        "under",
+        "using",
+        "based",
+        "via",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "its",
+        "our",
+        "their",
+        "not",
+        "can",
+        "will",
+        "more",
+        "than",
+        "such",
+        "also",
+    }
+)
 
 
 def _to_fts_query(raw: str) -> str:
-    tokens = [tok for tok in _FTS_TOKEN_RE.findall(raw) if len(tok) >= 2]
-    if not tokens:
-        return ""
-    # Deduplicate preserving order; cap terms to keep FTS5 query fast
+    """Build a balanced bilingual FTS5 query so Chinese tasks still match English paper anchors."""
     seen: set[str] = set()
-    uniq: list[str] = []
-    for tok in tokens:
+    ascii_terms: list[str] = []
+    for tok in _FTS_ASCII_RE.findall(raw):
         low = tok.lower()
-        if low not in seen:
-            seen.add(low)
-            uniq.append(f'"{tok}"')
-        if len(uniq) >= 12:
+        if low in _FTS_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        ascii_terms.append(f'"{tok}"')
+        if len(ascii_terms) >= 18:
             break
-    return " OR ".join(uniq)
+
+    cjk_terms: list[str] = []
+    for tok in _FTS_CJK_RE.findall(raw):
+        if tok in seen:
+            continue
+        seen.add(tok)
+        cjk_terms.append(f'"{tok}"')
+        if len(cjk_terms) >= 8:
+            break
+
+    combined = [*ascii_terms, *cjk_terms]
+    return " OR ".join(combined)
 
 
 class LocalIndexStore:

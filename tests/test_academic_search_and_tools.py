@@ -160,3 +160,30 @@ def test_merge_and_deduplicate_papers_prefers_rich_metadata() -> None:
     assert merged[0].citation_count == 88
     assert merged[0].pdf_url == "https://arxiv.org/pdf/2405.12345v1.pdf"
     assert len(merged[0].authors) == 2
+
+
+def test_rrf_ranking_prevents_offtopic_high_citation_hijack() -> None:
+    from ajisai.models.domain import PaperRecord
+
+    relevant = PaperRecord(
+        paper_id="arxiv:2312.07559",
+        title="PaperQA: Retrieval-Augmented Generative Agent for Scientific Research",
+        abstract="Scientific literature RAG agent with citation grounding and LitQA benchmark.",
+        pdf_url="https://arxiv.org/pdf/2312.07559.pdf",
+        citation_count=120,
+        source_provider="arxiv",
+    )
+    offtopic = PaperRecord(
+        paper_id="arxiv:2405.04760",
+        title="Large Language Models for Cyber Security: A Systematic Literature Review",
+        abstract="Systematic review of LLMs in cybersecurity applications and threat intelligence.",
+        pdf_url="https://arxiv.org/pdf/2405.04760.pdf",
+        citation_count=5000,
+        source_provider="arxiv",
+    )
+    # Relevant is rank #1 in both providers, off-topic is rank #5 in one provider
+    merged = merge_and_deduplicate_papers(
+        [],
+        provider_lists=[[relevant, offtopic], [relevant]],
+    )
+    assert merged[0].paper_id == "arxiv:2312.07559"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -336,58 +337,92 @@ class SemanticScholarClient:
         )
 
 
-def merge_and_deduplicate_papers(papers: list[PaperRecord]) -> list[PaperRecord]:
-    """Merge duplicate papers found across arXiv / OpenAlex / S2 while keeping richest fields."""
+def merge_and_deduplicate_papers(
+    papers: list[PaperRecord],
+    *,
+    provider_lists: list[list[PaperRecord]] | None = None,
+) -> list[PaperRecord]:
+    """Merge duplicate papers across providers and rank via Reciprocal Rank Fusion (RRF).
+
+    Preserves upstream relevance ordering instead of letting raw citation count
+    promote off-topic blockbuster surveys ahead of query-relevant papers.
+    """
+    lists_to_fuse: list[list[PaperRecord]]
+    if provider_lists is not None:
+        lists_to_fuse = provider_lists
+    else:
+        grouped: dict[str, list[PaperRecord]] = {}
+        for paper in papers:
+            grouped.setdefault(paper.source_provider, []).append(paper)
+        lists_to_fuse = list(grouped.values())
+
     by_key: dict[str, PaperRecord] = {}
     title_index: dict[str, str] = {}
+    rrf_scores: dict[str, float] = {}
+    rrf_k = 60.0
 
-    for paper in papers:
-        norm_title = _normalize_title(paper.title)
-        key = paper.paper_id
-        if key not in by_key and norm_title in title_index:
-            key = title_index[norm_title]
+    for ranked_list in lists_to_fuse:
+        seen_in_list: set[str] = set()
+        for rank_idx, paper in enumerate(ranked_list, start=1):
+            norm_title = _normalize_title(paper.title)
+            key = paper.paper_id
+            if key not in by_key and norm_title in title_index:
+                key = title_index[norm_title]
 
-        existing = by_key.get(key)
-        if existing is None:
-            by_key[key] = paper
-            if norm_title:
-                title_index[norm_title] = key
-            continue
+            if key not in seen_in_list:
+                rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (rrf_k + rank_idx)
+                seen_in_list.add(key)
 
-        # Merge richer metadata into existing record
-        merged = existing.model_copy(
-            update={
-                "authors": existing.authors if len(existing.authors) >= len(paper.authors) else paper.authors,
-                "year": existing.year or paper.year,
-                "venue": existing.venue or paper.venue,
-                "abstract": existing.abstract if len(existing.abstract) >= len(paper.abstract) else paper.abstract,
-                "doi": existing.doi or paper.doi,
-                "arxiv_id": existing.arxiv_id or paper.arxiv_id,
-                "openalex_id": existing.openalex_id or paper.openalex_id,
-                "s2_paper_id": existing.s2_paper_id or paper.s2_paper_id,
-                "url": existing.url or paper.url,
-                "pdf_url": existing.pdf_url or paper.pdf_url,
-                "citation_count": (
-                    max(existing.citation_count, paper.citation_count)
-                    if existing.citation_count is not None and paper.citation_count is not None
-                    else (existing.citation_count if existing.citation_count is not None else paper.citation_count)
-                ),
-            }
-        )
-        by_key[key] = merged
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = paper
+                if norm_title:
+                    title_index[norm_title] = key
+                continue
 
-    result = list(by_key.values())
-    # Favor papers with PDF URL + abstract + citations
-    result.sort(
-        key=lambda p: (
-            1 if p.pdf_url else 0,
-            1 if len(p.abstract) > 60 else 0,
-            p.citation_count or 0,
-            p.year or 0,
-        ),
-        reverse=True,
-    )
-    return result
+            merged = existing.model_copy(
+                update={
+                    "authors": (
+                        existing.authors
+                        if len(existing.authors) >= len(paper.authors)
+                        else paper.authors
+                    ),
+                    "year": existing.year or paper.year,
+                    "venue": existing.venue or paper.venue,
+                    "abstract": (
+                        existing.abstract
+                        if len(existing.abstract) >= len(paper.abstract)
+                        else paper.abstract
+                    ),
+                    "doi": existing.doi or paper.doi,
+                    "arxiv_id": existing.arxiv_id or paper.arxiv_id,
+                    "openalex_id": existing.openalex_id or paper.openalex_id,
+                    "s2_paper_id": existing.s2_paper_id or paper.s2_paper_id,
+                    "url": existing.url or paper.url,
+                    "pdf_url": existing.pdf_url or paper.pdf_url,
+                    "citation_count": (
+                        max(existing.citation_count, paper.citation_count)
+                        if existing.citation_count is not None and paper.citation_count is not None
+                        else (
+                            existing.citation_count
+                            if existing.citation_count is not None
+                            else paper.citation_count
+                        )
+                    ),
+                }
+            )
+            by_key[key] = merged
+
+    def _score(item: tuple[str, PaperRecord]) -> float:
+        key, p = item
+        base = rrf_scores.get(key, 0.0)
+        pdf_bonus = 0.0025 if p.pdf_url else 0.0
+        abstract_bonus = 0.0015 if len(p.abstract) > 60 else 0.0
+        cite_bonus = min(0.002, math.log1p(max(0, p.citation_count or 0)) / 5000.0)
+        return base + pdf_bonus + abstract_bonus + cite_bonus
+
+    ordered = sorted(by_key.items(), key=_score, reverse=True)
+    return [p for _, p in ordered]
 
 
 class AcademicSearchAggregator:
@@ -440,14 +475,15 @@ class AcademicSearchAggregator:
                 return name, [], f"{name}: {exc}"
 
         outcomes = await asyncio.gather(*(_call(p) for p in active))
-        all_papers: list[PaperRecord] = []
+        provider_lists: list[list[PaperRecord]] = []
         warnings: list[str] = []
         for _, papers, warn in outcomes:
-            all_papers.extend(papers)
+            if papers:
+                provider_lists.append(papers)
             if warn:
                 warnings.append(warn)
 
-        merged = merge_and_deduplicate_papers(all_papers)[:max_results]
+        merged = merge_and_deduplicate_papers([], provider_lists=provider_lists)[:max_results]
         return merged, warnings
 
     async def get_details(self, paper_id: str) -> PaperRecord | None:

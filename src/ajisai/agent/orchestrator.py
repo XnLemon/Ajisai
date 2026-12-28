@@ -8,6 +8,8 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from ajisai.config import Settings
 from ajisai.locales import Locale, translate
 from ajisai.memory.local_index import LocalIndexStore
@@ -25,8 +27,10 @@ from ajisai.models.agent import (
 from ajisai.models.domain import DraftDocument, Project, ResolvedCitation, utc_now
 from ajisai.prompts.agent import (
     EVALUATOR_SYSTEM_PROMPT,
+    PAPER_SELECTOR_SYSTEM_PROMPT,
     PLANNER_SYSTEM_PROMPT,
     build_evaluator_prompt,
+    build_paper_selector_prompt,
     build_planner_prompt,
 )
 from ajisai.providers.base import ChatMessage, LLMProvider
@@ -41,6 +45,29 @@ from ajisai.workflows.paper_workflows import (
 logger = logging.getLogger(__name__)
 
 EventCallback = Callable[[TraceEvent], Awaitable[None]]
+
+
+class _PaperSelection(BaseModel):
+    selected_paper_ids: list[str] = Field(default_factory=list)
+    rationale: str = ""
+
+
+def _build_bilingual_recall_query(
+    task: str,
+    target_section: str | None,
+    queries: list[str],
+) -> str:
+    """Combine planner English queries with user task so cross-language recall hits English papers."""
+    parts: list[str] = []
+    for q in queries[:4]:
+        cleaned = q.strip()
+        if cleaned:
+            parts.append(cleaned)
+    if task.strip():
+        parts.append(task.strip())
+    if target_section and target_section.strip():
+        parts.append(target_section.strip())
+    return " ".join(parts)
 
 
 class ResearchAgentOrchestrator:
@@ -181,6 +208,7 @@ class ResearchAgentOrchestrator:
             discovered_paper_ids: list[str] = []
             ingested_paper_ids: list[str] = []
             active_queries = list(plan.search_queries)
+            missing_aspects: list[str] = list(plan.draft_gaps_hypothesized)
             max_replan = min(request.max_replan_rounds, self._settings.max_replan_rounds)
 
             for round_idx in range(max_replan + 1):
@@ -203,15 +231,21 @@ class ResearchAgentOrchestrator:
 
                 metrics.papers_found = len(discovered_paper_ids)
 
-                # 3b. Ingest top un-ingested papers into PowerContext + local anchor index
+                # 3b. Select & ingest most relevant un-ingested papers, reserving slots for replan
                 remaining_budget = max(0, request.max_papers - len(ingested_paper_ids))
-                candidates_to_ingest = [
-                    p["paper_id"]
-                    for p in round_candidates
-                    if p["paper_id"] not in ingested_paper_ids
-                ]
-                # Deduplicate preserving order
-                candidates_to_ingest = list(dict.fromkeys(candidates_to_ingest))[:remaining_budget]
+                if round_idx == 0 and max_replan > 0 and request.max_papers >= 3:
+                    reserved_for_replan = min(2, max(1, request.max_papers // 3))
+                    round_ingest_limit = max(1, remaining_budget - reserved_for_replan)
+                else:
+                    round_ingest_limit = remaining_budget
+
+                candidates_to_ingest = await self._select_papers_to_ingest(
+                    objective=plan.objective,
+                    missing_aspects=missing_aspects,
+                    round_candidates=round_candidates,
+                    already_ingested=set(ingested_paper_ids),
+                    limit=round_ingest_limit,
+                )
 
                 for pid in candidates_to_ingest:
                     if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
@@ -234,10 +268,14 @@ class ResearchAgentOrchestrator:
                             },
                         )
 
-                # 3c. Recall from PowerContext + local index and self-evaluate coverage
+                # 3c. Recall external paper anchors using English + task queries and evaluate coverage
+                recall_query = _build_bilingual_recall_query(
+                    request.task, request.target_section, plan.search_queries
+                )
                 recall_res = await call_tool(
                     "recall_memory",
-                    query=f"{request.task} {request.target_section or ''}".strip(),
+                    query=recall_query,
+                    kind="paper",
                     limit=12,
                 )
                 if recall_res.ok and recall_res.data.get("backend"):
@@ -264,6 +302,7 @@ class ResearchAgentOrchestrator:
                 if not rewritten:
                     break
                 active_queries = rewritten
+                missing_aspects = list(evaluation.missing_aspects)
                 plan = plan.model_copy(
                     update={
                         "revision": plan.revision + 1,
@@ -281,13 +320,32 @@ class ResearchAgentOrchestrator:
                     },
                 )
 
-            # Step 4: Recall unified evidence bundle from PowerContext for paper workflows
+            # Step 4: Recall unified paper evidence bundle from PowerContext + local index
+            final_recall_query = _build_bilingual_recall_query(
+                request.task, request.target_section, plan.search_queries
+            )
             shared_bundle = await self._memory_bridge.recall(
                 project.project_id,
                 scope_id,
-                f"{request.task} {request.target_section or ''}".strip(),
+                final_recall_query,
+                kind="paper",
                 limit=16,
             )
+            # Ensure every ingested paper contributes grounded anchors even if lexical overlap varies
+            anchors_by_id = {a.source_id: a for a in shared_bundle.anchors}
+            for pid in ingested_paper_ids:
+                per_paper = await self._local_index.search_anchors_fts(
+                    project.project_id, final_recall_query, kind="paper", doc_ids=[pid], limit=3
+                )
+                for anchor in per_paper:
+                    anchors_by_id.setdefault(anchor.source_id, anchor)
+            if draft is not None:
+                draft_anchors = await self._local_index.list_anchors(
+                    project.project_id, kind="draft", doc_id=draft.draft_id, limit=4
+                )
+                for anchor in draft_anchors:
+                    anchors_by_id.setdefault(anchor.source_id, anchor)
+            shared_bundle = shared_bundle.model_copy(update={"anchors": list(anchors_by_id.values())})
             metrics.memory_backend = shared_bundle.backend
 
             # Step 5: Execute requested paper-assistance workflows (augment / compare / rewrite)
@@ -415,6 +473,55 @@ class ResearchAgentOrchestrator:
             await self._local_index.save_run(run_result)
             await emit("run_failed", {"error": str(exc)})
             return run_result
+
+    async def _select_papers_to_ingest(
+        self,
+        *,
+        objective: str,
+        missing_aspects: list[str],
+        round_candidates: list[dict[str, Any]],
+        already_ingested: set[str],
+        limit: int,
+    ) -> list[str]:
+        if limit <= 0:
+            return []
+        unique_candidates: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in round_candidates:
+            pid = item.get("paper_id")
+            if not pid or pid in already_ingested or pid in seen:
+                continue
+            seen.add(pid)
+            unique_candidates.append(item)
+
+        if len(unique_candidates) <= limit:
+            return [c["paper_id"] for c in unique_candidates]
+
+        valid_ids = {c["paper_id"] for c in unique_candidates}
+        try:
+            selection = await self._llm.structured_output(
+                [
+                    ChatMessage(role="system", content=PAPER_SELECTOR_SYSTEM_PROMPT),
+                    ChatMessage(
+                        role="user",
+                        content=build_paper_selector_prompt(
+                            objective=objective,
+                            missing_aspects=missing_aspects,
+                            candidates=unique_candidates,
+                            limit=limit,
+                        ),
+                    ),
+                ],
+                _PaperSelection,
+            )
+            picked = [pid for pid in selection.selected_paper_ids if pid in valid_ids]
+            picked = list(dict.fromkeys(picked))[:limit]
+            if picked:
+                return picked
+        except Exception as exc:
+            logger.warning("Paper selection fallback to RRF order: %s", exc)
+
+        return [c["paper_id"] for c in unique_candidates[:limit]]
 
     async def _create_plan(
         self,

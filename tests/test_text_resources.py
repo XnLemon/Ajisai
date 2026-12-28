@@ -14,7 +14,11 @@ from ajisai.locales.progress import format_progress
 from ajisai.memory.powercontext_bridge import MemoryRecallBundle
 from ajisai.models.agent import ResearchRunResult, ResearchTaskRequest, TraceEvent, TraceEventType
 from ajisai.models.domain import DraftDocument, DraftSection
-from ajisai.prompts.agent import build_evaluator_prompt, build_planner_prompt
+from ajisai.prompts.agent import (
+    build_evaluator_prompt,
+    build_paper_selector_prompt,
+    build_planner_prompt,
+)
 from ajisai.prompts.common import GROUNDING_RULES
 from ajisai.prompts.provider import build_retry_prompt, build_schema_prompt
 from ajisai.prompts.tools import build_extract_paper_prompt
@@ -46,6 +50,13 @@ def test_prompts_preserve_literal_text():
     assert task in build_schema_prompt(task)
     assert task in build_retry_prompt(task)
     assert task in build_extract_paper_prompt(task, [])
+    selector = build_paper_selector_prompt(
+        objective=task,
+        missing_aspects=["gap {1}"],
+        candidates=[{"paper_id": "arxiv:1", "title": task, "abstract_preview": task}],
+        limit=2,
+    )
+    assert task in selector and "arxiv:1" in selector
 
 
 def test_planner_preview_and_workflow_focus():

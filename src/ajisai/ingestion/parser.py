@@ -221,28 +221,48 @@ def parse_text(
     return parsed.model_copy(update={"format": "text", "raw_text": text})
 
 
+def _parse_pymupdf4llm_chunks(
+    doc: pymupdf.Document, raw_chunks: object
+) -> list[tuple[int, str, list[float] | None]]:
+    pages_out: list[tuple[int, str, list[float] | None]] = []
+    if not isinstance(raw_chunks, list) or not raw_chunks:
+        return pages_out
+    for idx, item in enumerate(raw_chunks):
+        if isinstance(item, dict):
+            meta = item.get("metadata") or {}
+            page_num = int(meta.get("page", idx + 1))
+            md_text = str(item.get("text") or "").strip()
+        else:
+            page_num = idx + 1
+            md_text = str(item).strip()
+        bbox: list[float] | None = None
+        if 1 <= page_num <= len(doc):
+            rect = doc[page_num - 1].rect
+            bbox = [round(rect.x0, 2), round(rect.y0, 2), round(rect.x1, 2), round(rect.y1, 2)]
+        pages_out.append((page_num, md_text, bbox))
+    return pages_out
+
+
 def _extract_page_markdowns(doc: pymupdf.Document) -> list[tuple[int, str, list[float] | None]]:
-    """Extract per-page layout-aware markdown via pymupdf4llm with PyMuPDF block fallback."""
+    """Extract per-page layout-aware markdown via pymupdf4llm with OCR disabled on text PDFs."""
     pages_out: list[tuple[int, str, list[float] | None]] = []
 
     try:
         import pymupdf4llm  # type: ignore[import-untyped]
 
-        raw_chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
-        if isinstance(raw_chunks, list) and raw_chunks:
-            for idx, item in enumerate(raw_chunks):
-                if isinstance(item, dict):
-                    meta = item.get("metadata") or {}
-                    page_num = int(meta.get("page", idx + 1))
-                    md_text = str(item.get("text") or "").strip()
-                else:
-                    page_num = idx + 1
-                    md_text = str(item).strip()
-                bbox: list[float] | None = None
-                if 1 <= page_num <= len(doc):
-                    rect = doc[page_num - 1].rect
-                    bbox = [round(rect.x0, 2), round(rect.y0, 2), round(rect.x1, 2), round(rect.y1, 2)]
-                pages_out.append((page_num, md_text, bbox))
+        try:
+            raw_chunks = pymupdf4llm.to_markdown(doc, page_chunks=True, use_ocr=False)
+        except TypeError:
+            raw_chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
+        pages_out = _parse_pymupdf4llm_chunks(doc, raw_chunks)
+
+        # Only retry with OCR when a PDF yields virtually no selectable text (scanned document)
+        total_chars = sum(len(text) for _, text, _ in pages_out)
+        if total_chars < 40 and len(doc) > 0:
+            raw_ocr_chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
+            ocr_pages = _parse_pymupdf4llm_chunks(doc, raw_ocr_chunks)
+            if sum(len(text) for _, text, _ in ocr_pages) > total_chars:
+                pages_out = ocr_pages
     except Exception:
         pages_out = []
 
