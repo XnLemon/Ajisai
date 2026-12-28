@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # --- Academic data sources ---
     openalex_mailto: str = ""
+    openalex_api_key: str = ""
     semantic_scholar_api_key: str = ""
     search_timeout_seconds: float = 20.0
     arxiv_timeout_seconds: float = 12.0

@@ -32,6 +32,8 @@ async def run_scholarqa_benchmark(
     all_results: list[CaseResult] = []
     by_arm: dict[EvalArm, list[CaseResult]] = {arm: [] for arm in arms}
     alce_judge = judge_llm if judge_llm is not None else llm
+    if hasattr(search, "reset_provider_stats"):
+        search.reset_provider_stats()
 
     with tempfile.TemporaryDirectory(prefix="ajisai_scholarqa_") as tmp_dir:
         tmp_root = Path(tmp_dir)
@@ -97,6 +99,7 @@ async def run_scholarqa_benchmark(
                 all_results.append(res)
                 by_arm[arm].append(res)
 
+    prov_warns = dict(getattr(search, "provider_warning_counts", {}))
     return SuiteReport(
         suite="scholarqa",
         dataset_source=dataset_source,
@@ -105,4 +108,5 @@ async def run_scholarqa_benchmark(
         case_count=len(cases),
         summaries={arm: summarize_arm(arm, by_arm[arm]) for arm in arms},
         cases=all_results,
+        metadata={"provider_warnings": prov_warns} if prov_warns else {},
     )

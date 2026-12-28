@@ -22,6 +22,7 @@ from eval.datasets.citeme import load_citeme_cases
 from eval.datasets.qasper import load_qasper_cases
 from eval.datasets.scholarqa import load_scholarqa_cases
 from eval.plotting import render_suite_charts
+from eval.runners import CachedAcademicSearchAggregator
 from eval.schemas import AblationStage, EvalArm, SuiteReport
 
 app = typer.Typer(help="Ajisai 3-way thesis benchmark harness (CiteME / QASPER / ScholarQA-CS+ALCE / Ablation).")
@@ -90,7 +91,13 @@ def _save_report(report: SuiteReport, output: Path | None) -> Path:
     return output
 
 
-def _publish(report: SuiteReport, output: Path | None, plot_dir: Path | None) -> None:
+def _publish(
+    report: SuiteReport,
+    output: Path | None,
+    plot_dir: Path | None,
+    *,
+    strict_providers: bool = False,
+) -> None:
     # A failed API call is not a measured zero. Keep diagnostics away from prior results.
     errors = [case for case in report.cases if case.error is not None]
     if errors:
@@ -102,6 +109,20 @@ def _publish(report: SuiteReport, output: Path | None, plot_dir: Path | None) ->
             f"First error: {errors[0].case_id} ({errors[0].arm})", style="red"
         )
         raise typer.Exit(code=1)
+    prov_warns = report.metadata.get("provider_warnings") or {}
+    if prov_warns:
+        summary = ", ".join(f"{name}={count}" for name, count in sorted(prov_warns.items()))
+        if strict_providers:
+            stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+            directory = output.parent if output else Path("eval/results")
+            _save_report(report, directory / f"{report.suite}_{stamp}.failed.json")
+            console.print(
+                f"Provider degradation detected ({summary}) with --strict-providers. "
+                "Skipping summary and charts.",
+                style="red",
+            )
+            raise typer.Exit(code=1)
+        console.print(f"[yellow]Warning — academic provider degradation: {summary}[/yellow]")
     _print_summary(report)
     _save_report(report, output)
     if plot_dir is not None:
@@ -115,6 +136,8 @@ def citeme(
     arms: str = typer.Option("naive_rag,fixed_pipeline,ajisai_agent", "--arms"),
     dataset: Path | None = typer.Option(None, "--dataset", help="Local CiteME DATASET.csv or JSONL."),
     sample: bool = typer.Option(False, "--sample", help="Run built-in curated CS smoke sample."),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Cache clean search/ref lookups in eval/.cache/."),
+    strict_providers: bool = typer.Option(False, "--strict-providers", help="Fail instead of publishing when any provider warns."),
     output: Path | None = typer.Option(None, "--output", "-o"),
     plot_dir: Path | None = typer.Option(None, "--plot-dir", help="Optional directory to render SVG/PNG charts."),
 ) -> None:
@@ -123,7 +146,8 @@ def citeme(
     cases, source = load_citeme_cases(dataset_path=dataset, use_sample=sample, limit=limit)
     settings = get_settings()
     llm = create_llm_provider(settings)
-    search = AcademicSearchAggregator(settings)
+    base_search = AcademicSearchAggregator(settings)
+    search = CachedAcademicSearchAggregator(base_search) if cache else base_search
 
     report = asyncio.run(
         run_citeme_benchmark(
@@ -135,7 +159,7 @@ def citeme(
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
-    _publish(report, output, plot_dir)
+    _publish(report, output, plot_dir, strict_providers=strict_providers)
 
 
 @app.command()
@@ -173,6 +197,8 @@ def scholarqa(
     max_papers: int = typer.Option(3, "--max-papers", min=1, max=10),
     dataset: Path | None = typer.Option(None, "--dataset", help="Local ScholarQA-CS JSONL file."),
     sample: bool = typer.Option(False, "--sample", help="Run built-in CS research smoke sample."),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Cache clean search/ref lookups in eval/.cache/."),
+    strict_providers: bool = typer.Option(False, "--strict-providers", help="Fail instead of publishing when any provider warns."),
     output: Path | None = typer.Option(None, "--output", "-o"),
     plot_dir: Path | None = typer.Option(None, "--plot-dir"),
 ) -> None:
@@ -181,7 +207,8 @@ def scholarqa(
     cases, source = load_scholarqa_cases(dataset_path=dataset, use_sample=sample, limit=limit)
     settings = get_settings()
     llm = create_llm_provider(settings)
-    search = AcademicSearchAggregator(settings)
+    base_search = AcademicSearchAggregator(settings)
+    search = CachedAcademicSearchAggregator(base_search) if cache else base_search
 
     report = asyncio.run(
         run_scholarqa_benchmark(
@@ -195,7 +222,7 @@ def scholarqa(
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
-    _publish(report, output, plot_dir)
+    _publish(report, output, plot_dir, strict_providers=strict_providers)
 
 
 @app.command()

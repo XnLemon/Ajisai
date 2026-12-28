@@ -29,6 +29,8 @@ async def run_citeme_benchmark(
     """Evaluate all requested arms on CiteME paper-citation retrieval."""
     all_results: list[CaseResult] = []
     by_arm: dict[EvalArm, list[CaseResult]] = {arm: [] for arm in arms}
+    if hasattr(search, "reset_provider_stats"):
+        search.reset_provider_stats()
 
     for idx, case in enumerate(cases, start=1):
         for arm in arms:
@@ -86,6 +88,7 @@ async def run_citeme_benchmark(
             all_results.append(res)
             by_arm[arm].append(res)
 
+    prov_warns = dict(getattr(search, "provider_warning_counts", {}))
     return SuiteReport(
         suite="citeme",
         dataset_source=dataset_source,
@@ -94,4 +97,5 @@ async def run_citeme_benchmark(
         case_count=len(cases),
         summaries={arm: summarize_arm(arm, by_arm[arm]) for arm in arms},
         cases=all_results,
+        metadata={"provider_warnings": prov_warns} if prov_warns else {},
     )

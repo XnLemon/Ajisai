@@ -188,20 +188,44 @@ class ArxivClient:
 
 
 class OpenAlexClient:
-    """Async OpenAlex Works API client (open, rich citations & OA PDFs)."""
+    """Async OpenAlex Works API client (open, rich citations & OA PDFs) with retry."""
 
     BASE_URL = "https://api.openalex.org/works"
+    _pace_lock: asyncio.Lock | None = None
+    _last_request_at: float = 0.0
 
     def __init__(
         self,
         *,
         mailto: str = "",
+        api_key: str = "",
         timeout: float = 20.0,
         http_client: httpx.AsyncClient | None = None,
+        min_interval_seconds: float | None = None,
+        max_retries: int = 2,
     ) -> None:
         self._mailto = mailto
+        self._api_key = api_key.strip()
         self._timeout = timeout
         self._http_client = http_client
+        if min_interval_seconds is None:
+            self._min_interval = 0.0 if http_client is not None else 0.2
+        else:
+            self._min_interval = max(0.0, min_interval_seconds)
+        self._max_retries = max(0, max_retries)
+
+    @classmethod
+    async def _pace_request(cls, min_interval: float) -> None:
+        if min_interval <= 0:
+            return
+        if cls._pace_lock is None:
+            cls._pace_lock = asyncio.Lock()
+        async with cls._pace_lock:
+            now = time.monotonic()
+            wait = min_interval - (now - cls._last_request_at)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            cls._last_request_at = time.monotonic()
 
     async def search(self, query: str, *, max_results: int = 8) -> list[PaperRecord]:
         params: dict[str, Any] = {
@@ -264,17 +288,34 @@ class OpenAlexClient:
         return parsed[:max_results]
 
     async def _get_json(self, url: str, *, params: dict[str, Any]) -> dict[str, Any]:
-        headers = {"User-Agent": "AjisaiResearchAgent/0.1"}
-        if self._http_client is not None:
-            resp = await self._http_client.get(
-                url, params=params, headers=headers, timeout=self._timeout
-            )
+        headers = {"User-Agent": "AjisaiResearchAgent/0.1 (+https://github.com/XnLemon/Ajisai)"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        for attempt in range(self._max_retries + 1):
+            await self._pace_request(self._min_interval)
+            if self._http_client is not None:
+                resp = await self._http_client.get(
+                    url, params=params, headers=headers, timeout=self._timeout
+                )
+            else:
+                async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+                    resp = await client.get(url, params=params, headers=headers)
+
+            if resp.status_code in {429, 503} and attempt < self._max_retries:
+                retry_after_raw = resp.headers.get("Retry-After", "").strip()
+                if retry_after_raw.isdigit():
+                    delay = float(retry_after_raw)
+                elif self._min_interval > 0:
+                    delay = max(self._min_interval, 0.8) * (attempt + 1)
+                else:
+                    delay = 0.0
+                if delay > 0:
+                    await asyncio.sleep(min(delay, 10.0))
+                continue
+
             resp.raise_for_status()
             return resp.json()
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
-            resp = await client.get(url, params=params, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
+        raise RuntimeError("OpenAlex request exhausted retries")
 
     @classmethod
     def _parse_work(cls, item: dict[str, Any]) -> PaperRecord | None:
@@ -555,12 +596,17 @@ class AcademicSearchAggregator:
         )
         self.openalex = openalex_client or OpenAlexClient(
             mailto=settings.openalex_mailto,
+            api_key=settings.openalex_api_key,
             timeout=settings.search_timeout_seconds,
         )
         self.s2 = s2_client or SemanticScholarClient(
             api_key=settings.semantic_scholar_api_key,
             timeout=settings.search_timeout_seconds,
         )
+        self.provider_warning_counts: dict[str, int] = {}
+
+    def reset_provider_stats(self) -> None:
+        self.provider_warning_counts.clear()
 
     async def search(
         self,
@@ -588,6 +634,7 @@ class AcademicSearchAggregator:
             except Exception as exc:
                 # HTTP timeouts often have an empty message. Preserve the failure type.
                 reason = str(exc) or type(exc).__name__
+                self.provider_warning_counts[name] = self.provider_warning_counts.get(name, 0) + 1
                 logger.warning("Academic provider %s failed for query=%r: %s", name, query, reason)
                 return name, [], f"{name}: {reason}"
 
@@ -632,5 +679,8 @@ class AcademicSearchAggregator:
             return refs, []
         except Exception as exc:
             reason = str(exc) or type(exc).__name__
+            self.provider_warning_counts["openalex_refs"] = (
+                self.provider_warning_counts.get("openalex_refs", 0) + 1
+            )
             logger.warning("OpenAlex reference lookup failed for paper=%r: %s", paper.paper_id, reason)
             return [], [f"openalex_refs: {reason}"]

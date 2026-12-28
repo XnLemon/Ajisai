@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,80 @@ _CHUNK_CITE_RE = re.compile(
     re.IGNORECASE,
 )
 _BRACKET_CITE_RE = re.compile(r"\[([^\[\]]{3,80})\]")
+
+
+class CachedAcademicSearchAggregator(AcademicSearchAggregator):
+    """Disk-backed cache for clean (zero-warning) eval search and reference lookups."""
+
+    def __init__(
+        self,
+        delegate: AcademicSearchAggregator,
+        *,
+        cache_path: str | Path = Path("eval/.cache/search_cache.json"),
+    ) -> None:
+        self._delegate = delegate
+        self._cache_path = Path(cache_path)
+        self._data: dict[str, list[dict]] = {}
+        if self._cache_path.exists():
+            try:
+                loaded = json.loads(self._cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self._data = loaded
+            except Exception:
+                self._data = {}
+
+    @property
+    def provider_warning_counts(self) -> dict[str, int]:  # type: ignore[override]
+        return self._delegate.provider_warning_counts
+
+    def reset_provider_stats(self) -> None:
+        self._delegate.reset_provider_stats()
+
+    def _save(self) -> None:
+        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self._cache_path.write_text(
+            json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    @staticmethod
+    def _key(op: str, value: str, max_results: int, providers: list[str] | None = None) -> str:
+        prov = ",".join(sorted(providers)) if providers else "default"
+        return f"{op}|{prov}|{max_results}|{value.strip().lower()}"
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        providers: list[str] | None = None,
+    ) -> tuple[list[PaperRecord], list[str]]:
+        key = self._key("search", query, max_results, providers)
+        if key in self._data:
+            return [PaperRecord.model_validate(item) for item in self._data[key]], []
+        papers, warnings = await self._delegate.search(
+            query, max_results=max_results, providers=providers
+        )
+        # Never cache degraded/rate-limited responses so reruns remain clean and reproducible.
+        if not warnings and papers:
+            self._data[key] = [p.model_dump(mode="json") for p in papers]
+            self._save()
+        return papers, warnings
+
+    async def get_details(self, paper_id: str) -> PaperRecord | None:
+        return await self._delegate.get_details(paper_id)
+
+    async def get_references(
+        self, paper: PaperRecord, *, max_results: int = 8
+    ) -> tuple[list[PaperRecord], list[str]]:
+        seed_key = paper.openalex_id or paper.doi or paper.paper_id
+        key = self._key("refs", seed_key, max_results)
+        if key in self._data:
+            return [PaperRecord.model_validate(item) for item in self._data[key]], []
+        refs, warnings = await self._delegate.get_references(paper, max_results=max_results)
+        if not warnings and refs:
+            self._data[key] = [p.model_dump(mode="json") for p in refs]
+            self._save()
+        return refs, warnings
 
 
 class _QueryProposal(BaseModel):

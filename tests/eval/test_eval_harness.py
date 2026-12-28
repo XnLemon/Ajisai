@@ -470,3 +470,64 @@ async def test_qasper_5stage_ablation_and_charts(tmp_path: Path) -> None:
         "ablation-summary.svg",
         "ablation-summary.png",
     } <= names
+
+
+async def test_eval_search_cache_skips_degraded_responses_and_audits_warnings(
+    tmp_path: Path,
+) -> None:
+    from eval.runners import CachedAcademicSearchAggregator
+
+    class CountingSearch(AcademicSearchAggregator):
+        def __init__(self, settings: Settings) -> None:
+            super().__init__(settings)
+            self.calls = 0
+            self.fail_next = False
+
+        async def search(
+            self,
+            query: str,
+            *,
+            max_results: int = 8,
+            providers: list[str] | None = None,
+        ) -> tuple[list[PaperRecord], list[str]]:
+            self.calls += 1
+            if self.fail_next:
+                self.provider_warning_counts["openalex"] = (
+                    self.provider_warning_counts.get("openalex", 0) + 1
+                )
+                return [], ["openalex: 429 Too Many Requests"]
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2210.03629",
+                    title="ReAct: Synergizing Reasoning and Acting in Language Models",
+                    source_provider="openalex",
+                )
+            ], []
+
+    base = CountingSearch(Settings(data_dir=tmp_path / ".ajisai"))
+    cached = CachedAcademicSearchAggregator(base, cache_path=tmp_path / "search_cache.json")
+
+    # Degraded response must NOT be cached
+    base.fail_next = True
+    papers, warns = await cached.search("react agents", max_results=3)
+    assert not papers and warns
+    assert cached.provider_warning_counts == {"openalex": 1}
+
+    # Clean response IS cached on subsequent calls
+    base.fail_next = False
+    p1, w1 = await cached.search("react agents", max_results=3)
+    p2, w2 = await cached.search("react agents", max_results=3)
+    assert len(p1) == len(p2) == 1 and not w1 and not w2
+    assert base.calls == 2  # 1 failed + 1 clean; third call served from disk cache
+
+    # Benchmark metadata carries provider_warnings for publish/audit
+    citeme_cases, src = load_citeme_cases(use_sample=True, limit=1)
+    base.fail_next = True
+    report = await run_citeme_benchmark(
+        cases=citeme_cases,
+        dataset_source=src,
+        arms=["fixed_pipeline"],
+        llm=OfflineEvalLLM(),
+        search=cached,
+    )
+    assert report.metadata["provider_warnings"] == {"openalex": 1}

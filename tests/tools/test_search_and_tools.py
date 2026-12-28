@@ -280,3 +280,25 @@ async def test_trace_paper_references_batches_openalex_referenced_works(tmp_path
     assert ids == {"arxiv:2210.03629", "arxiv:2005.11401"}
     stored = await store.get_paper(project.project_id, "arxiv:2210.03629")
     assert stored is not None
+
+
+@respx.mock
+async def test_openalex_client_sends_bearer_key_and_retries_429() -> None:
+    route = respx.get(OpenAlexClient.BASE_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "0"}),
+            httpx.Response(200, json=SAMPLE_OPENALEX_JSON),
+        ]
+    )
+    async with httpx.AsyncClient() as http_client:
+        client = OpenAlexClient(
+            api_key="oa_test_key",
+            http_client=http_client,
+            min_interval_seconds=0.0,
+            max_retries=2,
+        )
+        papers = await client.search("autonomous research agents", max_results=3)
+
+    assert len(papers) == 1
+    assert route.call_count == 2
+    assert route.calls[0].request.headers["Authorization"] == "Bearer oa_test_key"
