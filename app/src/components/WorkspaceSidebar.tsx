@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  PanelLeftClose,
   Plus,
   RefreshCw,
   Settings2,
@@ -32,6 +33,8 @@ interface WorkspaceSidebarProps {
   onToggleDemoMode: () => void;
   onSaveApiUrl: (url: string) => void;
   onReconnect: () => void;
+  isOverlay?: boolean;
+  onCollapse?: () => void;
 }
 
 function AjisaiMark() {
@@ -64,6 +67,8 @@ export function WorkspaceSidebar({
   onToggleDemoMode,
   onSaveApiUrl,
   onReconnect,
+  isOverlay = false,
+  onCollapse,
 }: WorkspaceSidebarProps) {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -84,23 +89,49 @@ export function WorkspaceSidebar({
     setProjectMenuOpen(false);
   };
 
+  const closeIfOverlay = () => {
+    if (isOverlay) onCollapse?.();
+  };
+
   return (
-    <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-[#E7E2D8] bg-[#F3F0E9]">
+    <aside
+      className={`flex h-full shrink-0 flex-col border-r border-[#E7E2D8] bg-[#F3F0E9] ${
+        isOverlay
+          ? "fixed inset-y-0 left-0 z-40 w-[252px] shadow-[0_12px_36px_rgba(28,25,23,0.14)]"
+          : "w-[228px]"
+      }`}
+    >
       {/* Header */}
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
         <div className="flex items-center gap-2">
           <AjisaiMark />
           <span className="text-[14px] font-semibold tracking-tight text-[#1C1917]">Ajisai</span>
         </div>
-        <button
-          type="button"
-          onClick={onNewChat}
-          className="rounded-md p-1.5 text-[#57534E] transition hover:bg-[#E7E2D8]/80 hover:text-[#1C1917]"
-          title="新对话"
-          aria-label="新对话"
-        >
-          <SquarePen className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onNewChat();
+              closeIfOverlay();
+            }}
+            className="rounded-md p-1.5 text-[#57534E] transition hover:bg-[#E7E2D8]/80 hover:text-[#1C1917]"
+            title="新对话"
+            aria-label="新对话"
+          >
+            <SquarePen className="h-4 w-4" />
+          </button>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              className="rounded-md p-1.5 text-[#8A837A] transition hover:bg-[#E7E2D8]/80 hover:text-[#1C1917]"
+              title="收起侧栏 (⌘B)"
+              aria-label="收起侧栏"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Workspace switcher */}
@@ -196,7 +227,10 @@ export function WorkspaceSidebar({
             {drafts.length === 0 ? (
               <button
                 type="button"
-                onClick={onOpenImport}
+                onClick={() => {
+                  onOpenImport();
+                  closeIfOverlay();
+                }}
                 className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[#8A837A] transition hover:bg-[#E7E2D8]/60 hover:text-[#1C1917]"
               >
                 + 放入 PDF / Markdown
@@ -208,7 +242,10 @@ export function WorkspaceSidebar({
                   <button
                     key={d.draft_id}
                     type="button"
-                    onClick={() => onOpenDraft(d.draft_id)}
+                    onClick={() => {
+                      onOpenDraft(d.draft_id);
+                      closeIfOverlay();
+                    }}
                     className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition ${
                       active
                         ? "bg-[#E7E2D8]/70 font-medium text-[#1C1917]"
@@ -224,7 +261,10 @@ export function WorkspaceSidebar({
           </div>
           <button
             type="button"
-            onClick={onOpenPapers}
+            onClick={() => {
+              onOpenPapers();
+              closeIfOverlay();
+            }}
             className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-[#57534E] transition hover:bg-[#E7E2D8]/50 hover:text-[#1C1917]"
           >
             <span className="flex items-center gap-2">
@@ -248,7 +288,10 @@ export function WorkspaceSidebar({
                   <button
                     key={r.run_id}
                     type="button"
-                    onClick={() => onSelectRun(r)}
+                    onClick={() => {
+                      onSelectRun(r);
+                      closeIfOverlay();
+                    }}
                     className={`block w-full truncate rounded-lg px-2 py-1.5 text-left text-[12.5px] transition ${
                       active
                         ? "bg-[#E7E2D8]/85 font-medium text-[#1C1917]"

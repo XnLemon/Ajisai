@@ -59,6 +59,53 @@ export default function App() {
   // Default pure 2-pane (Workspace + Chat); 3rd pane opens on demand only
   const [inspector, setInspector] = useState<InspectorState | null>(null);
 
+  // Responsive viewport breakpoints & sidebar toggle
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1360,
+  );
+  const isCompact = viewportWidth < 860;
+  const isMedium = viewportWidth >= 860 && viewportWidth < 1180;
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 860 : true,
+  );
+
+  useEffect(() => {
+    const onResize = () => {
+      const next = window.innerWidth;
+      setViewportWidth(next);
+      if (next < 860) {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        if (isCompact && inspector) setInspector(null);
+        else if (isCompact && sidebarOpen) setSidebarOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isCompact, inspector, sidebarOpen]);
+
+  // Auto-collapse inline sidebar on medium split-screen when opening inspector
+  const openInspector = useCallback(
+    (next: InspectorState | ((prev: InspectorState | null) => InspectorState | null)) => {
+      setInspector(next);
+      if (viewportWidth < 1180) {
+        setSidebarOpen(false);
+      }
+    },
+    [viewportWidth],
+  );
+
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -621,7 +668,7 @@ export default function App() {
   };
 
   const handleOpenCitation = (citation: ResolvedCitation) => {
-    setInspector((prev) => ({
+    openInspector((prev) => ({
       mode: "citation",
       citation,
       pdfTarget: prev?.pdfTarget,
@@ -639,7 +686,7 @@ export default function App() {
           page,
         ),
       );
-      setInspector((prev) => ({
+      openInspector((prev) => ({
         ...prev,
         mode: "pdf",
         pdfTarget: {
@@ -655,7 +702,7 @@ export default function App() {
 
     if (activeProjectId && paper.local_pdf_path) {
       const url = api.getPaperFileUrl(activeProjectId, paper.paper_id, page);
-      setInspector((prev) => ({
+      openInspector((prev) => ({
         ...prev,
         mode: "pdf",
         pdfTarget: {
@@ -670,7 +717,7 @@ export default function App() {
     }
 
     if (paper.pdf_url) {
-      setInspector((prev) => ({
+      openInspector((prev) => ({
         ...prev,
         mode: "pdf",
         pdfTarget: {
@@ -689,7 +736,7 @@ export default function App() {
     const url = demoMode
       ? setDemoPdfUrl(createDemoPdfBlobUrl(draft.title, "Manuscript Draft", draft.raw_text, page))
       : api.getDraftFileUrl(activeProjectId, draft.draft_id, page);
-    setInspector((prev) => ({
+    openInspector((prev) => ({
       ...prev,
       mode: "pdf",
       pdfTarget: {
@@ -723,7 +770,7 @@ export default function App() {
           citation.page_start,
         ),
       );
-      setInspector((prev) => ({
+      openInspector((prev) => ({
         ...prev,
         mode: "pdf",
         pdfTarget: {
@@ -761,36 +808,59 @@ export default function App() {
     }));
   };
 
+  const sidebarIsOverlay = isCompact || (isMedium && Boolean(inspector) && sidebarOpen);
+  const inspectorIsOverlay = isCompact;
+  const inspectorWidthClass = isMedium
+    ? "w-[clamp(360px,46vw,500px)]"
+    : inspector?.mode === "pdf"
+      ? "w-[clamp(440px,44vw,560px)]"
+      : "w-[clamp(380px,36vw,440px)]";
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F4] text-[#1C1917]">
-      <WorkspaceSidebar
-        projects={projects}
-        activeProjectId={activeProjectId}
-        drafts={drafts}
-        activeDraftId={activeDraftId}
-        paperCount={papers.length}
-        runs={runs}
-        activeRunId={turns[turns.length - 1]?.run?.run_id ?? null}
-        demoMode={demoMode}
-        health={health}
-        apiBaseUrl={apiBaseUrl}
-        onSelectProject={(pid) => void handleSelectProject(pid)}
-        onCreateProject={handleCreateProject}
-        onOpenDraft={(did) => {
-          setActiveDraftId(did);
-          setInspector({ mode: "paper", showImport: false });
-        }}
-        onOpenPapers={() => setInspector({ mode: "papers" })}
-        onOpenImport={() => setInspector({ mode: "paper", showImport: true })}
-        onNewChat={handleNewChat}
-        onSelectRun={(r) => void handleSelectRun(r)}
-        onToggleDemoMode={() => {
-          if (demoMode) void connectBackend();
-          else activateDemoMode();
-        }}
-        onSaveApiUrl={handleSaveApiUrl}
-        onReconnect={() => void connectBackend()}
-      />
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[#FAF8F4] text-[#1C1917]">
+      {/* Scrim backdrop for overlay sidebars/drawers */}
+      {(sidebarIsOverlay && sidebarOpen) || (inspectorIsOverlay && inspector) ? (
+        <div
+          className="fixed inset-0 z-30 bg-[#1C1917]/20"
+          onClick={() => {
+            if (inspectorIsOverlay && inspector) setInspector(null);
+            if (sidebarIsOverlay && sidebarOpen) setSidebarOpen(false);
+          }}
+        />
+      ) : null}
+
+      {sidebarOpen && (
+        <WorkspaceSidebar
+          projects={projects}
+          activeProjectId={activeProjectId}
+          drafts={drafts}
+          activeDraftId={activeDraftId}
+          paperCount={papers.length}
+          runs={runs}
+          activeRunId={turns[turns.length - 1]?.run?.run_id ?? null}
+          demoMode={demoMode}
+          health={health}
+          apiBaseUrl={apiBaseUrl}
+          isOverlay={sidebarIsOverlay}
+          onCollapse={() => setSidebarOpen(false)}
+          onSelectProject={(pid) => void handleSelectProject(pid)}
+          onCreateProject={handleCreateProject}
+          onOpenDraft={(did) => {
+            setActiveDraftId(did);
+            openInspector({ mode: "paper", showImport: false });
+          }}
+          onOpenPapers={() => openInspector({ mode: "papers" })}
+          onOpenImport={() => openInspector({ mode: "paper", showImport: true })}
+          onNewChat={handleNewChat}
+          onSelectRun={(r) => void handleSelectRun(r)}
+          onToggleDemoMode={() => {
+            if (demoMode) void connectBackend();
+            else activateDemoMode();
+          }}
+          onSaveApiUrl={handleSaveApiUrl}
+          onReconnect={() => void connectBackend()}
+        />
+      )}
 
       <ChatStage
         draft={activeDraft}
@@ -803,21 +873,23 @@ export default function App() {
         isDraggingFile={isDraggingFile}
         runError={runError}
         acceptedEdits={acceptedEdits}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onQuestionChange={setQuestion}
         onToggleAction={toggleAction}
         onSubmit={(override) => void handleSubmit(override)}
         onClearFocusSection={() => setFocusedSection(null)}
-        onOpenPaper={(showImport = false) => setInspector({ mode: "paper", showImport })}
-        onOpenPapers={() => setInspector({ mode: "papers" })}
+        onOpenPaper={(showImport = false) => openInspector({ mode: "paper", showImport })}
+        onOpenPapers={() => openInspector({ mode: "papers" })}
         onInspectTurnThinking={(turn) =>
-          setInspector({ mode: "thinking", turnId: turn.turn_id })
+          openInspector({ mode: "thinking", turnId: turn.turn_id })
         }
         onInspectTurnCompare={(turn) =>
-          setInspector({ mode: "compare", turnId: turn.turn_id })
+          openInspector({ mode: "compare", turnId: turn.turn_id })
         }
         onOpenCitation={handleOpenCitation}
         onJumpToSection={(sectionTitle) =>
-          setInspector({ mode: "paper", showImport: false, highlightSection: sectionTitle })
+          openInspector({ mode: "paper", showImport: false, highlightSection: sectionTitle })
         }
         onAcceptEdit={handleAcceptEdit}
         onPickOrImportFile={() => void handlePickOrImportFile()}
@@ -861,6 +933,8 @@ export default function App() {
           onPreviewCitationPdf={handlePreviewCitationPdf}
           onChangePdfPage={handleChangePdfPage}
           demoMode={demoMode}
+          isOverlay={inspectorIsOverlay}
+          widthClass={inspectorWidthClass}
         />
       )}
     </div>

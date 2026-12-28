@@ -75,6 +75,8 @@ interface InspectorDrawerProps {
   onPreviewCitationPdf: (citation: ResolvedCitation) => void;
   onChangePdfPage: (page: number) => void;
   demoMode: boolean;
+  isOverlay?: boolean;
+  widthClass?: string;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -118,6 +120,8 @@ export function InspectorDrawer({
   onPreviewCitationPdf,
   onChangePdfPage,
   demoMode,
+  isOverlay = false,
+  widthClass,
 }: InspectorDrawerProps) {
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteTitle, setPasteTitle] = useState("");
@@ -245,12 +249,14 @@ export function InspectorDrawer({
   return (
     <aside
       className={`flex h-full shrink-0 flex-col border-l border-[#E7E2D8] bg-white transition-[width] duration-150 ${
-        isPdfView ? "w-[560px] max-w-[54vw]" : "w-[440px] max-w-[46vw]"
+        isOverlay
+          ? "fixed inset-y-0 right-0 z-40 w-[min(94vw,540px)] shadow-[-12px_0_36px_rgba(28,25,23,0.14)]"
+          : widthClass ?? (isPdfView ? "w-[clamp(440px,44vw,560px)]" : "w-[clamp(360px,36vw,440px)]")
       }`}
     >
       {/* Header tabs */}
-      <div className="flex items-center justify-between border-b border-[#E7E2D8] px-4 py-2.5">
-        <div role="tablist" className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-2 border-b border-[#E7E2D8] px-4 py-2.5">
+        <div role="tablist" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs
             .filter((t) => t.show)
             .map((t) => {
@@ -262,7 +268,7 @@ export function InspectorDrawer({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onChangeMode(t.id, false)}
-                  className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${
+                  className={`shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition ${
                     active
                       ? "bg-[#F3F0E9] text-[#1C1917]"
                       : "text-[#8A837A] hover:bg-[#FAF8F4] hover:text-[#1C1917]"
@@ -276,7 +282,7 @@ export function InspectorDrawer({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-md p-1 text-[#8A837A] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+          className="shrink-0 rounded-md p-1 text-[#8A837A] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
           aria-label="关闭侧栏"
         >
           <X className="h-4 w-4" />
@@ -288,8 +294,8 @@ export function InspectorDrawer({
         {/* EMBEDDED PDF PREVIEW */}
         {isPdfView && state.pdfTarget && (
           <div className="flex h-full min-h-0 flex-col">
-            <div className="flex items-center justify-between gap-2 border-b border-[#E7E2D8] bg-[#FAF8F4] px-4 py-2.5">
-              <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2D8] bg-[#FAF8F4] px-4 py-2.5">
+              <div className="min-w-0 flex-1 basis-[180px]">
                 <div className="truncate text-[12.5px] font-semibold text-[#1C1917]">
                   {state.pdfTarget.title}
                 </div>

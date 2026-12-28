@@ -7,6 +7,7 @@ import {
   Copy,
   FileText,
   Loader2,
+  PanelLeft,
   Paperclip,
   X,
 } from "lucide-react";
@@ -43,6 +44,8 @@ interface ChatStageProps {
   onAcceptEdit: (edit: RewriteEdit) => void;
   onPickOrImportFile: () => void;
   onDropBrowserFile: (file: File) => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
 }
 
 const ACTION_OPTIONS: Array<{ id: WorkflowAction; label: string }> = [
@@ -103,6 +106,8 @@ export function ChatStage({
   onAcceptEdit,
   onPickOrImportFile,
   onDropBrowserFile,
+  sidebarOpen,
+  onToggleSidebar,
 }: ChatStageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [webDragOver, setWebDragOver] = useState(false);
@@ -159,23 +164,36 @@ export function ChatStage({
         </div>
       )}
 
-      {/* Minimal top edge context */}
-      {hasConversation && (draft || paperCount > 0) && (
-        <header className="flex items-center justify-between px-6 py-3">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {draft && (
-              <button
-                type="button"
-                onClick={() => onOpenPaper(false)}
-                className="inline-flex max-w-[360px] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
-              >
-                <FileText className="h-3.5 w-3.5 shrink-0 text-[#8A837A]" />
-                <span className="truncate">{draft.title}</span>
-              </button>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-[#8A837A]">
-            {draft && <span className="font-mono-meta">{draft.sections.length} 节</span>}
+      {/* Minimal top edge bar (keeps sidebar toggle accessible at all widths) */}
+      <header className="flex items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              className="shrink-0 rounded-md p-1.5 text-[#57534E] transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
+              title="展开工作区 (⌘B)"
+              aria-label="展开工作区"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+          )}
+          {hasConversation && draft && (
+            <button
+              type="button"
+              onClick={() => onOpenPaper(false)}
+              className="inline-flex max-w-[min(360px,52vw)] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#EFECE4] hover:text-[#1C1917]"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0 text-[#8A837A]" />
+              <span className="truncate">{draft.title}</span>
+            </button>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5 text-[11.5px] text-[#8A837A]">
+          {hasConversation && draft && (
+            <span className="font-mono-meta hidden sm:inline">{draft.sections.length} 节</span>
+          )}
+          {paperCount > 0 && (
             <button
               type="button"
               onClick={onOpenPapers}
@@ -184,16 +202,16 @@ export function ChatStage({
               <BookOpen className="h-3.5 w-3.5" />
               <span>文献 {paperCount}</span>
             </button>
-          </div>
-        </header>
-      )}
+          )}
+        </div>
+      </header>
 
       {/* Scrollable conversation stage */}
-      <div className="flex-1 overflow-y-auto px-6">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6">
         <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col">
           {!hasConversation ? (
-            <div className="flex flex-1 flex-col justify-center py-12">
-              <h1 className="font-editorial text-[30px] leading-tight font-medium tracking-tight text-[#1C1917]">
+            <div className="flex flex-1 flex-col justify-center py-8 sm:py-12">
+              <h1 className="font-editorial text-[23px] leading-snug font-medium tracking-tight text-[#1C1917] sm:text-[30px] sm:leading-tight">
                 {draft ? "你想打磨这篇论文的哪一部分？" : "放入你的论文，开始对话。"}
               </h1>
 
@@ -279,7 +297,7 @@ export function ChatStage({
                         <button
                           type="button"
                           onClick={() => onInspectTurnThinking(turn)}
-                          className="group inline-flex items-center gap-2 rounded-md py-0.5 text-[#57534E] transition hover:text-[#1C1917]"
+                          className="group inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md py-0.5 text-left text-[#57534E] transition hover:text-[#1C1917]"
                         >
                           <span
                             className={`h-2 w-2 rounded-full ${
@@ -502,10 +520,10 @@ export function ChatStage({
       </div>
 
       {/* Floating Raised Composer */}
-      <div className="border-t border-[#E7E2D8]/60 bg-[#FAF8F4] px-6 pt-3 pb-5">
+      <div className="border-t border-[#E7E2D8]/60 bg-[#FAF8F4] px-3 pt-2.5 pb-4 sm:px-6 sm:pt-3 sm:pb-5">
         <form
           onSubmit={handleFormSubmit}
-          className="surface-raised mx-auto w-full max-w-[740px] rounded-2xl p-3"
+          className="surface-raised mx-auto w-full max-w-[740px] rounded-2xl p-2.5 sm:p-3"
         >
           {(draft || focusedSection) && (
             <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -550,18 +568,18 @@ export function ChatStage({
             className="w-full resize-none bg-transparent px-1 text-[14px] leading-relaxed text-[#1C1917] placeholder:text-[#8A837A]"
           />
 
-          <div className="mt-2 flex items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={onPickOrImportFile}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-[#57534E] transition hover:bg-[#F3F0E9] hover:text-[#1C1917]"
               >
                 <Paperclip className="h-3.5 w-3.5" />
-                放入论文
+                <span>放入论文</span>
               </button>
 
-              <span className="mx-0.5 h-3.5 w-px bg-[#E7E2D8]" />
+              <span className="mx-0.5 hidden h-3.5 w-px bg-[#E7E2D8] sm:inline-block" />
 
               <div role="group" aria-label="输出类型" className="flex items-center gap-0.5">
                 {ACTION_OPTIONS.map((opt) => {
@@ -571,7 +589,7 @@ export function ChatStage({
                       key={opt.id}
                       type="button"
                       onClick={() => onToggleAction(opt.id)}
-                      className={`rounded-md px-2 py-1 text-[11.5px] font-medium transition ${
+                      className={`shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium transition ${
                         active
                           ? "bg-[#FEF7E0] text-[#713F12]"
                           : "text-[#8A837A] hover:bg-[#F3F0E9] hover:text-[#1C1917]"
