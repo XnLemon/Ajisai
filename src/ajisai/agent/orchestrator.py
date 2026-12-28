@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ajisai.agent.evidence import extract_evidence_items, format_evidence_items
 from ajisai.config import Settings
 from ajisai.locales import Locale, translate
 from ajisai.memory.local_index import LocalIndexStore
@@ -466,6 +467,30 @@ class ResearchAgentOrchestrator:
             shared_bundle = shared_bundle.model_copy(update={"anchors": list(anchors_by_id.values())})
             metrics.memory_ms += int((time.perf_counter() - t_mem) * 1000)
             metrics.memory_backend = shared_bundle.backend
+
+            if request.extract_evidence and shared_bundle.anchors:
+                t_llm = time.perf_counter()
+                try:
+                    extracted_items = await extract_evidence_items(
+                        llm=self._llm,
+                        query=request.task,
+                        anchors=shared_bundle.anchors[:12],
+                    )
+                    if extracted_items:
+                        facts_block = format_evidence_items(extracted_items)
+                        combined_ctx = (
+                            f"{facts_block}\n\n{shared_bundle.prepared_context}"
+                            if shared_bundle.prepared_context.strip()
+                            else facts_block
+                        )
+                        shared_bundle = shared_bundle.model_copy(
+                            update={"prepared_context": combined_ctx}
+                        )
+                except Exception as exc:
+                    if request.strict_llm:
+                        raise
+                    logger.warning("Evidence extraction skipped due to error: %s", exc)
+                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
 
             # Step 5: Execute requested paper-assistance workflows (augment / compare / rewrite)
             all_citations: list[ResolvedCitation] = []

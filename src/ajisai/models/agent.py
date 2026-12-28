@@ -67,6 +67,10 @@ class ResearchTaskRequest(BaseModel):
         default=False,
         description="When true (benchmark mode), fail loudly instead of falling back on LLM errors.",
     )
+    extract_evidence: bool = Field(
+        default=False,
+        description="When true, extract structured EvidenceItem facts before synthesis workflows.",
+    )
 
 
 class SubTask(BaseModel):
@@ -124,6 +128,17 @@ class EvaluationResult(BaseModel):
             else:
                 self.recommended_action = "expand_search"
         return self
+
+
+class EvidenceItem(BaseModel):
+    """A structured verbatim fact extracted from a verified SourceAnchor."""
+
+    source_id: str
+    quote: str = ""
+    extracted_fact: str
+    relevant_aspect: str = ""
+    qualifier: str = ""
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 class RoundDecision(BaseModel):

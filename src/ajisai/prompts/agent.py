@@ -29,6 +29,33 @@ Select the candidate papers most directly relevant to the research objective and
 Reject off-topic surveys or papers from unrelated domains even if they have high citation counts.
 Return exact `paper_id` values from the candidate list only, ordered from most relevant to least relevant."""
 
+# Shared evidence-pipeline prompts used by both Core orchestrator and evaluation suites.
+QUERY_EXPANSION_SYSTEM_PROMPT = (
+    "Propose 2 distinct concise 3-6 keyword search queries (section names, metrics, "
+    "method or dataset terms) to locate exact evidence passages answering the question."
+)
+
+EVIDENCE_CHECK_SYSTEM_PROMPT = (
+    "Check whether the retrieved passages already contain concrete factual details answering "
+    "the question (including explicit negative or alternative facts, such as hiring manual "
+    "annotators when no platform is used). If yes, set `sufficient=true`. "
+    "If not, set `sufficient=false`, explain briefly in `missing_info`, and propose "
+    "1-2 concise 3-6 keyword `rewritten_queries` targeting missing sections or terms."
+)
+
+ANCHOR_RERANK_SYSTEM_PROMPT = (
+    "Rank the candidate evidence passages from most directly answering the question "
+    "to least relevant. Return exact `source_id` strings in `ranked_source_ids`."
+)
+
+EVIDENCE_EXTRACTION_SYSTEM_PROMPT = (
+    "Extract up to 5 concise factual EvidenceItem records strictly from the provided anchors. "
+    "Use exact `source_id` strings only, copy short verbatim `quote` spans (<=180 chars), "
+    "write a direct `extracted_fact` (explicitly capturing negations or alternatives when stated, "
+    "e.g., manual annotation instead of a platform), and put scope/conditions in `qualifier`. "
+    "Never invent facts absent from the anchors."
+)
+
 
 def build_paper_selector_prompt(
     *,
