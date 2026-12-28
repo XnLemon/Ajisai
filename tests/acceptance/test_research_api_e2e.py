@@ -687,7 +687,6 @@ async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> Non
 
 async def test_parallel_tools_and_run_cancellation(tmp_path: Path) -> None:
     import asyncio
-    import time
 
     from ajisai.models.agent import ResearchTaskRequest
     from ajisai.providers.base import ToolCall
@@ -707,8 +706,21 @@ async def test_parallel_tools_and_run_cancellation(tmp_path: Path) -> None:
             return ChatResponse(content="Done.", model=self.model_name, finish_reason="stop")
 
     class SlowSearchAggregator(FakeAcademicAggregator):
+        def __init__(self, settings: Settings) -> None:
+            super().__init__(settings)
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self.both_entered = asyncio.Event()
+
         async def search(self, query: str, *, max_results: int = 8, providers: list[str] | None = None):
-            await asyncio.sleep(0.15)
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            if self.in_flight >= 2:
+                self.both_entered.set()
+            try:
+                await asyncio.wait_for(self.both_entered.wait(), timeout=2.0)
+            finally:
+                self.in_flight -= 1
             return await super().search(query, max_results=max_results, providers=providers)
 
     settings = Settings(data_dir=tmp_path / "ajisai_par", max_replan_rounds=0)
@@ -727,15 +739,13 @@ async def test_parallel_tools_and_run_cancellation(tmp_path: Path) -> None:
     )
     proj = await svc.create_project("Parallel Test")
 
-    # 1. Verify independent read-only tool calls execute concurrently (< 0.28s vs >= 0.30s sequential)
-    t0 = time.perf_counter()
+    # 1. Verify independent read-only tool calls enter search() concurrently (deterministic barrier)
     res = await svc.run_research(
         proj.project_id,
         ResearchTaskRequest(task="Check papers", actions=[], max_papers=2),
     )
-    elapsed = time.perf_counter() - t0
     assert res.status == "completed"
-    assert elapsed < 0.28, f"Expected parallel read tools < 0.28s, got {elapsed:.3f}s"
+    assert slow_search.max_in_flight == 2
 
     # 2. Verify POST /v1/runs/{run_id}/cancel cancels an active run & sync=false rejects empty paper_ids
     class HangingLLM(ScriptedLLMProvider):
