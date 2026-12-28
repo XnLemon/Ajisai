@@ -18,23 +18,11 @@ from ajisai.agent.evidence import (
     extract_evidence_items,
     retrieve_and_extract_evidence,
 )
-from ajisai.agent.orchestrator import ResearchAgentOrchestrator
-from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_markdown
 from ajisai.memory.local_index import LocalIndexStore
-from ajisai.memory.powercontext_bridge import PowerContextBridge
-from ajisai.models.agent import (
-    EvaluationResult,
-    EvidenceItem,
-    ResearchPlan,
-    ResearchTaskRequest,
-    SubTask,
-)
-from ajisai.models.domain import PaperRecord, Project
+from ajisai.models.agent import EvidenceItem
+from ajisai.models.domain import Project
 from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
-from ajisai.tools.academic_clients import AcademicSearchAggregator
-from ajisai.workflows.paper_workflows import _CompareLLMResult
-from tests.fakes import FakePowerContextClient
 
 T = TypeVar("T", bound=BaseModel)
 _SOURCE_ID_RE = re.compile(r"ajisai:(?:paper|draft):[a-zA-Z0-9_]+:p\d+:c\d{4}:[a-f0-9]{8}")
@@ -121,46 +109,6 @@ class _EvidenceLLM:
                 }
             )
 
-        if schema is ResearchPlan:
-            return schema.model_validate(
-                {
-                    "objective": "Verify annotation details",
-                    "subtasks": [SubTask(subtask_id="s1", goal="Find dataset", queries=["undergraduate"]).model_dump()],
-                    "search_queries": ["undergraduate annotation"],
-                }
-            )
-
-        if schema is EvaluationResult:
-            return schema.model_validate(
-                {
-                    "sufficient": True,
-                    "coverage_score": 0.9,
-                    "reasoning": "Covered.",
-                }
-            )
-
-        if schema is _CompareLLMResult:
-            self.workflow_prompt = joined
-            return schema.model_validate(
-                {
-                    "summary": "Compared papers.",
-                    "rows": [
-                        {
-                            "doc_id": "arxiv:2501.1",
-                            "title": "NER Study",
-                            "is_user_draft": False,
-                            "research_problem": "NER",
-                            "method": "Crowd",
-                            "metrics_and_results": "F1",
-                            "innovations": "Manual",
-                            "limitations": "Small",
-                            "citation_ids": [first_sid] if first_sid else [],
-                        }
-                    ],
-                    "key_differences_vs_draft": [],
-                }
-            )
-
         raise AssertionError(f"Unhandled schema: {schema}")
 
 
@@ -222,46 +170,13 @@ async def test_replan_is_strictly_additive_and_recovers_missing_evidence(tmp_pat
     assert "Extracted Evidence Facts:" in recovered.format_for_synthesis()
 
 
-async def test_extract_evidence_filters_hallucinated_ids_and_feeds_orchestrator(tmp_path: Path) -> None:
-    store, proj, anchors = await _seed_index(tmp_path)
+async def test_extract_evidence_filters_hallucinated_ids(tmp_path: Path) -> None:
+    _store, _proj, anchors = await _seed_index(tmp_path)
     llm = _EvidenceLLM()
     items = await extract_evidence_items(llm=llm, query="annotation platform", anchors=anchors)
     assert len(items) == 1
     assert items[0].source_id == anchors[0].source_id
     assert "undergraduate students" in items[0].extracted_fact
-
-    class _SinglePaperSearch(AcademicSearchAggregator):
-        async def search(self, query: str, *, max_results: int = 8, providers: list[str] | None = None):
-            return [
-                PaperRecord(
-                    paper_id="arxiv:2501.1",
-                    title="NER Study",
-                    abstract="We hired undergraduate students for manual labeling.",
-                    source_provider="openalex",
-                )
-            ][:max_results], []
-
-    settings = Settings(data_dir=tmp_path / ".ajisai")
-    bridge = PowerContextBridge(settings, store, client=FakePowerContextClient())  # type: ignore[arg-type]
-    orch = ResearchAgentOrchestrator(
-        settings=settings,
-        llm=llm,
-        local_index=store,
-        memory_bridge=bridge,
-        search_aggregator=_SinglePaperSearch(settings),
-    )
-    res = await orch.run(
-        proj,
-        ResearchTaskRequest(
-            task="Compare annotation platform",
-            actions=["compare"],
-            max_papers=1,
-            max_replan_rounds=0,
-            extract_evidence=True,
-        ),
-    )
-    assert res.status == "completed"
-    assert "Extracted Evidence Facts:" in llm.workflow_prompt
 
 
 async def test_rerank_and_sufficiency_see_mid_chunk_evidence_past_360_chars(tmp_path: Path) -> None:

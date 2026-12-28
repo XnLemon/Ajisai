@@ -65,6 +65,12 @@ class UpdateModelConfigRequest(BaseModel):
     embedding_model: str | None = None
 
 
+class SteerRunRequest(BaseModel):
+    instruction: str = Field(..., min_length=1)
+    paper_ids: list[str] | None = None
+    allow_discovery: bool | None = None
+
+
 def create_app(
     *,
     service: AjisaiService | None = None,
@@ -298,8 +304,10 @@ def create_app(
                 result = await svc.run_research(project_id, req)
             else:
                 result = await svc.start_research_background(project_id, req)
-        except ValueError as exc:
+        except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return result.model_dump(mode="json")
 
     @app.get("/v1/projects/{project_id}/runs")
@@ -328,6 +336,21 @@ def create_app(
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return run.model_dump(mode="json")
+
+    @app.post("/v1/runs/{run_id}/steer")
+    async def steer_run(run_id: str, req: SteerRunRequest) -> dict[str, Any]:
+        try:
+            accepted = await svc.steer_run(
+                run_id,
+                req.instruction,
+                paper_ids=req.paper_ids,
+                allow_discovery=req.allow_discovery,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not accepted:
+            raise HTTPException(status_code=409, detail="Run is not an active steerable harness session")
+        return {"run_id": run_id, "queued": True}
 
     @app.get("/v1/runs/{run_id}/events")
     async def stream_run_events(

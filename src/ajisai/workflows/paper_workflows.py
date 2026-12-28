@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from functools import partial
 
 from pydantic import BaseModel, Field
@@ -23,8 +22,17 @@ from ajisai.models.agent import (
 from ajisai.models.domain import DraftDocument, ResolvedCitation
 from ajisai.prompts.workflows import WORKFLOW_SYSTEM_PROMPTS, build_workflow_prompt
 from ajisai.providers.base import ChatMessage, LLMProvider
-
-_INLINE_CITE_RE = re.compile(r"\[cite:([^\]]+)\]")
+from ajisai.workflows.rendering import (
+    extract_inline_citation_ids as _extract_inline_citation_ids,
+)
+from ajisai.workflows.rendering import (
+    render_augment_markdown,
+    render_compare_markdown,
+    render_rewrite_markdown,
+)
+from ajisai.workflows.rendering import (
+    replace_inline_citations as _replace_inline_citations,
+)
 
 
 class _AugmentLLMResult(BaseModel):
@@ -43,30 +51,15 @@ class _RewriteLLMResult(BaseModel):
     edits: list[RewriteEdit] = Field(default_factory=list)
 
 
-def _extract_inline_citation_ids(text: str) -> list[str]:
-    return [m.group(1).strip() for m in _INLINE_CITE_RE.finditer(text)]
-
-
 async def _resolve_inline_and_explicit(
     local_index: LocalIndexStore,
     explicit_ids: list[str],
     *texts: str,
 ) -> tuple[list[ResolvedCitation], dict[str, ResolvedCitation]]:
-    all_ids = list(explicit_ids)
-    for txt in texts:
-        all_ids.extend(_extract_inline_citation_ids(txt))
+    all_ids = [*explicit_ids, *_extract_inline_citation_ids(*texts)]
     resolved = await local_index.resolve_citations(all_ids)
     by_id = {c.source_id: c for c in resolved}
     return resolved, by_id
-
-
-def _replace_inline_citations(text: str, by_id: dict[str, ResolvedCitation]) -> str:
-    def _sub(match: re.Match[str]) -> str:
-        sid = match.group(1).strip()
-        cit = by_id.get(sid)
-        return cit.formatted if cit else f"[UNVERIFIED: {sid}]"
-
-    return _INLINE_CITE_RE.sub(_sub, text)
 
 
 def _workflow_messages(
@@ -99,7 +92,6 @@ async def run_augment_workflow(
     locale: Locale = DEFAULT_LOCALE,
 ) -> AugmentOutput:
     """Identify missing literature/evidence in the user's draft and propose grounded additions."""
-    text = partial(translate, locale=locale)
     bundle = recall_bundle or await memory_bridge.recall(
         project_id,
         scope_id,
@@ -112,9 +104,7 @@ async def run_augment_workflow(
     )
 
     resolved_suggestions: list[AugmentSuggestion] = []
-    md_lines = [f"# {text('report.augment')}", "", raw.summary, ""]
-
-    for idx, sug in enumerate(raw.suggestions, start=1):
+    for sug in raw.suggestions:
         citations, by_id = await _resolve_inline_and_explicit(
             local_index, sug.citation_ids, sug.gap_description, sug.suggested_addition
         )
@@ -127,21 +117,11 @@ async def run_augment_workflow(
             }
         )
         resolved_suggestions.append(item)
-        cite_str = " ".join(c.formatted for c in citations) or text("report.no_citation")
-        md_lines.extend(
-            [
-                f"## {idx}. {item.target_section}",
-                f"- **{text('report.gap')}** {item.gap_description}",
-                f"- **{text('report.addition')}** {item.suggested_addition}",
-                f"- **{text('report.sources')}** {cite_str}",
-                "",
-            ]
-        )
 
     return AugmentOutput(
         summary=raw.summary,
         suggestions=resolved_suggestions,
-        markdown="\n".join(md_lines).strip(),
+        markdown=render_augment_markdown(raw.summary, resolved_suggestions, locale=locale),
     )
 
 
@@ -161,7 +141,6 @@ async def run_compare_workflow(
     locale: Locale = DEFAULT_LOCALE,
 ) -> CompareOutput:
     """Generate a structured multi-paper comparison matrix including the user's draft."""
-    text = partial(translate, locale=locale)
     bundle = recall_bundle or await memory_bridge.recall(
         project_id,
         scope_id,
@@ -197,15 +176,6 @@ async def run_compare_workflow(
     )
 
     resolved_rows: list[PaperComparisonRow] = []
-    md_lines = [
-        f"# {text('report.compare')}",
-        "",
-        raw.summary,
-        "",
-        text("report.columns"),
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-    ]
-
     for row in raw.rows:
         citations, by_id = await _resolve_inline_and_explicit(
             local_index,
@@ -228,30 +198,14 @@ async def run_compare_workflow(
             }
         )
         resolved_rows.append(clean_row)
-        tag = f"**[{text('report.draft')}] {clean_row.title}**" if clean_row.is_user_draft else clean_row.title
-        cite_cell = "; ".join(c.formatted for c in citations) or "-"
-        cells = [
-            tag,
-            clean_row.research_problem,
-            clean_row.method,
-            clean_row.metrics_and_results,
-            clean_row.innovations,
-            clean_row.limitations,
-            cite_cell,
-        ]
-        safe_cells = [c.replace("|", "\\|").replace("\n", " ") for c in cells]
-        md_lines.append("| " + " | ".join(safe_cells) + " |")
-
-    if raw.key_differences_vs_draft:
-        md_lines.extend(["", f"## {text('report.differences')}"])
-        for diff in raw.key_differences_vs_draft:
-            md_lines.append(f"- {diff}")
 
     return CompareOutput(
         summary=raw.summary,
         rows=resolved_rows,
         key_differences_vs_draft=raw.key_differences_vs_draft,
-        markdown="\n".join(md_lines).strip(),
+        markdown=render_compare_markdown(
+            raw.summary, resolved_rows, raw.key_differences_vs_draft, locale=locale
+        ),
     )
 
 
@@ -289,9 +243,7 @@ async def run_rewrite_workflow(
     )
 
     resolved_edits: list[RewriteEdit] = []
-    md_lines = [f"# {text('report.rewrite')}", "", raw.summary, ""]
-
-    for idx, edit in enumerate(raw.edits, start=1):
+    for edit in raw.edits:
         citations, by_id = await _resolve_inline_and_explicit(
             local_index, edit.citation_ids, edit.rewritten_text, edit.rationale
         )
@@ -304,22 +256,9 @@ async def run_rewrite_workflow(
             }
         )
         resolved_edits.append(clean_edit)
-        cite_str = " ".join(c.formatted for c in citations) or text("report.no_external")
-        md_lines.extend(
-            [
-                f"## {idx}. {clean_edit.target_section}",
-                f"**{text('report.original')}**\n> {clean_edit.original_excerpt}",
-                "",
-                f"**{text('report.suggestion')}**\n{clean_edit.rewritten_text}",
-                "",
-                f"- **{text('report.reason')}** {clean_edit.rationale}",
-                f"- **{text('report.sources')}** {cite_str}",
-                "",
-            ]
-        )
 
     return RewriteOutput(
         summary=raw.summary,
         edits=resolved_edits,
-        markdown="\n".join(md_lines).strip(),
+        markdown=render_rewrite_markdown(raw.summary, resolved_edits, locale=locale),
     )

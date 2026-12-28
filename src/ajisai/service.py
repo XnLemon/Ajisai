@@ -11,7 +11,8 @@ from typing import Any, Literal
 
 import httpx
 
-from ajisai.agent.orchestrator import EventCallback, ResearchAgentOrchestrator
+from ajisai.agent.harness import AgentHarnessRunner
+from ajisai.agent.harness.runner import EventCallback
 from ajisai.config import Settings, get_settings
 from ajisai.ingestion.parser import (
     build_source_anchors,
@@ -53,7 +54,8 @@ class AjisaiService:
         self.llm = llm or create_llm_provider(self.settings)
         self.embedding = embedding or create_embedding_provider(self.settings)
         self.tool_registry = tool_registry or ToolRegistry()
-        self.orchestrator = ResearchAgentOrchestrator(
+        self.harness_registry = self.tool_registry
+        self.harness = AgentHarnessRunner(
             settings=self.settings,
             llm=self.llm,
             local_index=self.local_index,
@@ -171,8 +173,7 @@ class AjisaiService:
 
         self.llm = create_llm_provider(self.settings)
         self.embedding = create_embedding_provider(self.settings)
-        self.orchestrator.llm = self.llm
-        self.orchestrator.settings = self.settings
+        self.harness.configure(llm=self.llm, settings=self.settings)
 
         payload = {
             "llm_provider": self.settings.llm_provider,
@@ -428,7 +429,7 @@ class AjisaiService:
     ) -> ResearchRunResult:
         project = await self.local_index.get_project(project_id)
         if project is None:
-            raise ValueError(f"Project not found: {project_id}")
+            raise LookupError(f"Project not found: {project_id}")
 
         rid = run_id or f"run_{uuid.uuid4().hex[:12]}"
 
@@ -439,20 +440,59 @@ class AjisaiService:
                 await on_event(event)
 
         try:
-            return await self.orchestrator.run(project, request, run_id=rid, on_event=_broadcast)
+            return await self.harness.run(project, request, run_id=rid, on_event=_broadcast)
         finally:
             for q in list(self._run_subscribers.get(rid, ())):
                 await q.put(None)
+
+    async def steer_run(
+        self,
+        run_id: str,
+        instruction: str,
+        *,
+        paper_ids: list[str] | None = None,
+        allow_discovery: bool | None = None,
+    ) -> bool:
+        """Validate steering scope against the active run's project and enqueue the update."""
+        session = self.harness.get_active_session(run_id)
+        if session is None:
+            return False
+        if paper_ids is not None:
+            run = await self.local_index.get_run(run_id)
+            if run is None:
+                return False
+            cleaned = list(dict.fromkeys(pid.strip() for pid in paper_ids if pid.strip()))
+            if not cleaned:
+                raise ValueError("Steering `paper_ids` must be non-empty when provided.")
+            missing = [
+                pid
+                for pid in cleaned
+                if await self.local_index.get_paper(run.project_id, pid) is None
+            ]
+            if missing:
+                raise ValueError(
+                    f"Unauthorized or unknown paper_ids in project `{run.project_id}`: {', '.join(missing)}"
+                )
+            paper_ids = cleaned
+        return self.harness.steer_run(
+            run_id,
+            instruction,
+            paper_ids=paper_ids,
+            allow_discovery=allow_discovery,
+        )
 
     async def start_research_background(
         self,
         project_id: str,
         request: ResearchTaskRequest,
     ) -> ResearchRunResult:
-        """Spawn a research run in the background and immediately return the initial running record."""
+        """Validate scope synchronously, then spawn a background harness run."""
         project = await self.local_index.get_project(project_id)
         if project is None:
-            raise ValueError(f"Project not found: {project_id}")
+            raise LookupError(f"Project not found: {project_id}")
+
+        # Validate paper_ids / allow_discovery / draft_id BEFORE persisting running state (P0-6)
+        await self.harness.validate_request(project_id, request)
 
         rid = f"run_{uuid.uuid4().hex[:12]}"
         initial = ResearchRunResult(
@@ -462,6 +502,7 @@ class AjisaiService:
             task=request.task,
             actions=list(request.actions),
             status="running",
+            engine_used="harness",
         )
         await self.local_index.save_run(initial)
         task = asyncio.create_task(self.run_research(project_id, request, run_id=rid))

@@ -3,31 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TypeVar
-
-import pytest
-from pydantic import BaseModel
+from typing import Any
 
 from ajisai.agent.evidence import EvidencePipelineConfig, apply_retrieval_prior_guard
-from ajisai.agent.orchestrator import ResearchAgentOrchestrator
+from ajisai.agent.harness import AgentHarnessRunner
 from ajisai.agent.policy import route_memory_policy, route_retrieval_policy
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_markdown
 from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.powercontext_bridge import PowerContextBridge
-from ajisai.models.agent import (
-    EvaluationResult,
-    ResearchPlan,
-    ResearchTaskRequest,
-    SubTask,
-)
+from ajisai.models.agent import ResearchTaskRequest
 from ajisai.models.domain import PaperRecord, Project, SourceAnchor
 from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
 from ajisai.tools.academic_clients import AcademicSearchAggregator
-from ajisai.workflows.paper_workflows import _AugmentLLMResult, _CompareLLMResult
 from tests.fakes import FakePowerContextClient
-
-T = TypeVar("T", bound=BaseModel)
 
 
 def test_route_memory_policy_covers_three_scenarios() -> None:
@@ -146,16 +135,13 @@ def test_apply_retrieval_prior_guard_rescues_dropped_rank1_anchor() -> None:
     assert [x.source_id for x in small_k] == [x.source_id for x in llm_ranked]
 
 
-@pytest.mark.parametrize("accept", [True, False])
-async def test_orchestrator_isolates_first_turn_single_paper_from_unrelated_memory(
+async def test_harness_isolates_first_turn_single_paper_from_unrelated_memory(
     tmp_path: Path,
-    accept: bool,
 ) -> None:
     settings = Settings(
         data_dir=tmp_path / "data",
         db_path=tmp_path / "data" / "ajisai.db",
         llm_provider="local",
-        max_replan_rounds=1,
     )
     store = LocalIndexStore(settings.db_path)
     await store.init()
@@ -175,112 +161,8 @@ async def test_orchestrator_isolates_first_turn_single_paper_from_unrelated_memo
         doc_id=seed_paper.paper_id,
         doc_title=seed_paper.title,
     )
-    anchors = [
-        anchors[0].model_copy(
-            update={
-                "source_id": f"ajisai:paper:seed:p1:c{i:04d}:12345678",
-                "chunk_index": i,
-                "text": f"dual-encoder retrieval experiment {i}",
-            }
-        )
-        for i in range(7)
-    ]
     await store.upsert_anchors(anchors)
-    pool = await store.search_anchors_multi_rrf(
-        proj.project_id,
-        ["Explain the method in this paper", "dual-encoder retrieval"],
-        kind="paper",
-        doc_ids=[seed_paper.paper_id],
-        limit=10,
-        query_weights=[1.35, 1.0],
-    )
     await store.mark_paper_ingested(proj.project_id, seed_paper.paper_id, anchor_count=len(anchors))
-
-    class _NoSearch(AcademicSearchAggregator):
-        async def search(
-            self, query: str, *, max_results: int = 8, providers: list[str] | None = None
-        ):
-            return [seed_paper], []
-
-    class _RecordingLLM:
-        model_name = "recording-llm"
-
-        def __init__(self) -> None:
-            self.second_pass = False
-            self.plans: list[str] = []
-            self.augment_prompts: list[str] = []
-            self.compare_prompts: list[str] = []
-
-        async def chat(
-            self,
-            messages: list[ChatMessage],
-            *,
-            tools: list[ToolDefinition] | None = None,
-            temperature: float | None = None,
-            json_mode: bool = False,
-        ) -> ChatResponse:
-            return ChatResponse(content="ok", model=self.model_name)
-
-        async def structured_output(
-            self,
-            messages: list[ChatMessage],
-            schema: type[T],
-            *,
-            temperature: float | None = None,
-        ) -> T:
-            joined = "\n".join(m.content for m in messages)
-            if schema.__name__ == "AnchorRerank":
-                order = [pool[5], *pool[1:5]] if self.second_pass else pool[1:]
-                return schema.model_validate({"ranked_source_ids": [a.source_id for a in order]})
-            if schema.__name__ == "EvidenceCheck":
-                self.second_pass = True
-                return schema.model_validate(
-                    {"sufficient": False, "rewritten_queries": ["experiment"]}
-                )
-            if schema.__name__ == "ReplanAuditDecision":
-                self.second_pass = False
-                return schema.model_validate(
-                    {
-                        "accept": accept,
-                        "added_source_ids": [pool[5].source_id],
-                        "new_support": "Explicit experimental result",
-                    }
-                )
-            if schema.__name__ == "EvidenceExtractionResult":
-                return schema.model_validate({"items": []})
-            if schema is ResearchPlan:
-                self.plans.append(joined)
-                return schema.model_validate(
-                    {
-                        "objective": "Summarize method",
-                        "subtasks": [
-                            SubTask(
-                                subtask_id="s1", goal="Method details", queries=["dual-encoder"]
-                            ).model_dump()
-                        ],
-                        "search_queries": ["dual-encoder retrieval"],
-                    }
-                )
-            if schema is EvaluationResult:
-                return schema.model_validate(
-                    {
-                        "sufficient": True,
-                        "status": "sufficient",
-                        "recommended_action": "stop",
-                        "aspect_sources": {"s1": [pool[0].source_id, "invalid"]},
-                        "coverage_score": 1.0,
-                        "reasoning": "Seed paper already covers method.",
-                    }
-                )
-            if schema is _AugmentLLMResult:
-                self.augment_prompts.append(joined)
-                return schema.model_validate({"summary": "Augmented.", "suggestions": []})
-            if schema is _CompareLLMResult:
-                self.compare_prompts.append(joined)
-                return schema.model_validate(
-                    {"summary": "Compared.", "rows": [], "key_differences_vs_draft": []}
-                )
-            raise AssertionError(f"Unexpected schema: {schema}")
 
     class _PoisonedMemoryClient(FakePowerContextClient):
         reads = 0
@@ -300,76 +182,91 @@ async def test_orchestrator_isolates_first_turn_single_paper_from_unrelated_memo
                 }
             )
 
-    llm = _RecordingLLM()
+    class _RecordingChatLLM:
+        model_name = "recording-llm"
+
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        async def chat(
+            self,
+            messages: list[ChatMessage],
+            *,
+            tools: list[ToolDefinition] | None = None,
+            temperature: float | None = None,
+            json_mode: bool = False,
+        ) -> ChatResponse:
+            self.prompts.append("\n".join(m.content for m in messages))
+            return ChatResponse(
+                content=f"Uses dual-encoder retrieval [cite:{anchors[0].source_id}].",
+                model=self.model_name,
+                finish_reason="stop",
+            )
+
+        async def structured_output(self, messages: Any, schema: Any, *, temperature: Any = None) -> Any:
+            raise AssertionError("Harness must not call structured_output here")
+
+    llm = _RecordingChatLLM()
     client = _PoisonedMemoryClient()
-    bridge = PowerContextBridge(
-        settings=settings,
-        local_index=store,
-        client=client,
-    )
-    orch = ResearchAgentOrchestrator(
+    bridge = PowerContextBridge(settings=settings, local_index=store, client=client)
+    runner = AgentHarnessRunner(
         settings=settings,
         llm=llm,
         local_index=store,
         memory_bridge=bridge,
-        search_aggregator=_NoSearch(settings),
+        search_aggregator=AcademicSearchAggregator(settings),
     )
 
-    # 1. First-turn single-paper run must NOT leak unrelated prepared_context into generation
-    first_res = await orch.run(
+    first_res = await runner.run(
         proj,
         ResearchTaskRequest(
             task="Explain the method in this paper",
-            actions=["augment"],
-            max_papers=5,
-            max_replan_rounds=1,
-            strict_llm=True,
+            actions=[],
+            paper_ids=[seed_paper.paper_id],
+            initial_evidence_preview=True,
         ),
     )
     assert first_res.status == "completed"
     assert first_res.research_state is not None
     assert first_res.research_state.memory_policy is not None
     assert first_res.research_state.memory_policy.scenario == "single_paper_first_turn"
-    assert first_res.research_state.retrieval_policy is not None
-    assert first_res.research_state.retrieval_policy.pool_k == 10
-    assert first_res.research_state.retrieval_policy.retrieval_prior_guard is True
-    assert llm.augment_prompts
-    assert "UNRELATED_PRIOR_MEMORY_TOKEN" not in llm.augment_prompts[0]
-
     assert client.reads == 0
-    state = first_res.research_state
-    assert not state.evidence_fallback
-    assert state.evidence_replan_accepted is accept
-    expected = [pool[5], *pool[1:5]] if accept else [*pool[1:5], pool[0]]
-    assert state.ranked_source_ids == [a.source_id for a in expected]
-    assert state.aspects[0].evidence_ids == ([] if accept else [pool[0].source_id])
-    assert (pool[0].source_id in llm.augment_prompts[0]) is not accept
-    assert (pool[5].source_id in llm.augment_prompts[0]) is accept
-    follow = await orch.run(
-        proj,
-        ResearchTaskRequest(
-            task="What did they evaluate?", actions=["augment"], max_replan_rounds=0
-        ),
-    )
-    assert follow.research_state.memory_policy.scenario == "workspace_followup"
-    assert client.reads > 0
-    assert first_res.task in llm.plans[-1]
-    assert "UNRELATED_PRIOR_MEMORY_TOKEN" not in llm.augment_prompts[-1]
+    assert "UNRELATED_PRIOR_MEMORY_TOKEN" not in llm.prompts[0]
 
-    # 2. Multi-paper compare run enables full memory routing including generation
-    compare_res = await orch.run(
+    # Follow-up run enables memory for planning/retrieval, still keeps generation clean
+    followup_res = await runner.run(
         proj,
         ResearchTaskRequest(
-            task="Compare approaches",
-            actions=["compare"],
-            max_papers=2,
-            max_replan_rounds=0,
+            task="What else does dual-encoder retrieval do?",
+            actions=[],
+            paper_ids=[seed_paper.paper_id],
+            initial_evidence_preview=True,
         ),
     )
-    assert compare_res.status == "completed"
-    assert compare_res.research_state is not None
-    assert compare_res.research_state.memory_policy is not None
-    assert compare_res.research_state.memory_policy.scenario == "multi_paper_research"
-    assert compare_res.research_state.memory_policy.use_for_generation is True
-    assert llm.compare_prompts
-    assert "UNRELATED_PRIOR_MEMORY_TOKEN" in llm.compare_prompts[0]
+    assert followup_res.status == "completed"
+    assert followup_res.research_state is not None
+    assert followup_res.research_state.memory_policy is not None
+    assert followup_res.research_state.memory_policy.scenario == "workspace_followup"
+    assert client.reads > 0
+    assert "UNRELATED_PRIOR_MEMORY_TOKEN" not in llm.prompts[-1]
+
+    # Multi-paper mode enables memory injection in generation as well
+    second_paper = PaperRecord(
+        paper_id="arxiv:2501.0002", title="Second Paper", year=2025, ingested=True
+    )
+    await store.upsert_paper(proj.project_id, second_paper)
+    multi_res = await runner.run(
+        proj,
+        ResearchTaskRequest(
+            task="Compare dual-encoder retrieval approaches",
+            actions=[],
+            max_papers=2,
+            initial_evidence_preview=True,
+        ),
+    )
+    assert multi_res.status == "completed"
+    assert multi_res.research_state is not None
+    assert multi_res.research_state.memory_policy is not None
+    assert multi_res.research_state.memory_policy.scenario == "multi_paper_research"
+    assert multi_res.research_state.memory_policy.use_for_generation is True
+    assert "UNRELATED_PRIOR_MEMORY_TOKEN" in llm.prompts[-1]

@@ -8,7 +8,6 @@ from ajisai.tools.academic_clients import (
     merge_and_deduplicate_papers,
 )
 from ajisai.tools.registry import (
-    ComparePapersTool,
     ControlledTool,
     DownloadAndIngestPaperTool,
     GetPaperDetailsTool,
@@ -23,7 +22,6 @@ from ajisai.tools.registry import (
 __all__ = [
     "AcademicSearchAggregator",
     "ArxivClient",
-    "ComparePapersTool",
     "ControlledTool",
     "DownloadAndIngestPaperTool",
     "GetPaperDetailsTool",

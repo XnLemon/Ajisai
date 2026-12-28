@@ -30,12 +30,18 @@ ReplanAction = Literal[
 TraceEventType = Literal[
     "run_started",
     "plan_created",
+    "plan_updated",
+    "step_started",
+    "step_completed",
     "tool_called",
     "tool_succeeded",
     "tool_failed",
     "paper_ingested",
     "evaluation_completed",
     "replan_triggered",
+    "steering_applied",
+    "delivery_rejected",
+    "context_compacted",
     "workflow_completed",
     "run_completed",
     "run_failed",
@@ -72,6 +78,35 @@ class ResearchTaskRequest(BaseModel):
     extract_evidence: bool | None = Field(
         default=None,
         description="When true, extract structured EvidenceItem facts before synthesis workflows.",
+    )
+    paper_ids: list[str] | None = Field(
+        default=None,
+        description="Explicit authorized paper ID subset. When provided, empty lists are rejected.",
+    )
+    allow_discovery: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the agent may search/discover papers beyond the current project/selection. "
+            "Defaults to False when `paper_ids` is specified, else True."
+        ),
+    )
+    max_model_steps: int | None = Field(
+        default=None,
+        ge=1,
+        le=30,
+        description="Harness-only cap on primary model sampling steps per turn.",
+    )
+    engine: Literal["legacy", "harness"] | None = Field(
+        default=None,
+        description="Deprecated compatibility field; the unified native Agent Harness is always used.",
+    )
+    find_evidence_mode: Literal["disabled", "rank", "verify"] | None = Field(
+        default=None,
+        description="Harness-only maximum mode allowed for the `find_evidence` tool.",
+    )
+    initial_evidence_preview: bool = Field(
+        default=False,
+        description="Experimental toggle to supply an automatic FTS preview at turn start.",
     )
 
 
@@ -260,6 +295,14 @@ class RunMetrics(BaseModel):
     memory_ms: int = 0
     replan_new_papers: int = 0
     replan_new_anchors: int = 0
+    model_requests: int = 0
+    logical_llm_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    unknown_usage_calls: int = 0
+    sub_tool_calls: int = 0
+    verify_rounds_used: int = 0
     round_decisions: list[RoundDecision] = Field(default_factory=list)
 
 
@@ -274,12 +317,15 @@ class ResearchRunResult(BaseModel):
     status: Literal["running", "completed", "failed", "cancelled"] = "running"
     plan: ResearchPlan | None = None
     papers_used: list[str] = Field(default_factory=list)
+    answer: str | None = None
     augment: AugmentOutput | None = None
     compare: CompareOutput | None = None
     rewrite: RewriteOutput | None = None
     citations: list[ResolvedCitation] = Field(default_factory=list)
     metrics: RunMetrics = Field(default_factory=RunMetrics)
     research_state: ResearchState | None = None
+    engine_used: Literal["legacy", "harness"] = "harness"
+    stop_reason: str = ""
     error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     completed_at: datetime | None = None

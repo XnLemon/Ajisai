@@ -56,7 +56,69 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 - `section_attribution` 衡量前五个检索片段的章节命中。扁平组没有章节元数据或结构化引用 ID，当前图中这两项的零值表示系统未提供这些能力。工具指标统计成功执行比例，不能据此判断模型选择是否正确。
 - ScholarQA 的 ALCE 风格评估使用同一模型默认担任评判，按报告和候选片段集合判断支持度，未逐条强制绑定主张与引用。没有原文锚点时无法据此比较归因质量。
 
-## 5. 最新评测结果（2026-12-28）
+## 5. 最新四组配对评测（RFC 0001 Harness，`deepseek-flash`，2026-12-28）
+
+通过可断点续跑的 [four_way_eval.py](benchmarks/four_way_eval.py) 统一计量 `naive_rag`、`fixed_pipeline`、`ajisai_agent_legacy`（Batch 8 证据链路）与 `ajisai_agent_now`（RFC 0001 原生工具调用 Harness，`find_evidence_mode="rank"`）。**QASPER (`qasper:v0.3-dev`) 全量 276 题已全部零错误完成**（四组均 `276/276`，`err=0`，共 1,104 条实测记录）；PeerQA 当前已完成 `n=20/210` 配对样本（已缓存，可随时 `--workers 4` 续跑补齐剩余 190 题）。
+
+### 复现与续跑命令
+
+```sh
+# 1) 断点续跑（自动复用 eval/results/four_way/cache/ 中已完成题目，建议 workers=4 避免 429）
+uv run python -m eval.benchmarks.four_way_eval --suite qasper --limit 276 --workers 4 \
+  --output eval/results/four_way/qasper_full_276_deepseek_flash.json
+uv run python -m eval.benchmarks.four_way_eval --suite peerqa --limit 210 --workers 4 \
+  --output eval/results/four_way/peerqa_full_210_deepseek_flash.json
+
+# 2) 离线导出严格配对交集 JSON
+uv run python -m eval.benchmarks.four_way_eval --suite qasper \
+  --paired-from eval/results/four_way/qasper_full_276_deepseek_flash.json \
+  --output eval/results/four_way/qasper_paired_full_deepseek_flash.json
+
+# 3) arm-blind LLM-as-a-Judge 盲评（支持断点续跑）
+uv run python -m eval.benchmarks.judge_four_way \
+  --qasper eval/results/four_way/qasper_paired_full_deepseek_flash.json \
+  --peerqa eval/results/four_way/peerqa_paired_20_deepseek_flash.json \
+  --workers 4 \
+  --output eval/results/four_way/judged_four_way_full_deepseek_flash.json
+
+# 4) 重新生成 Hydrangea Ink SVG + 300-DPI PNG（基于盲评结果）
+uv run python -m eval.benchmarks.render_four_way_charts \
+  --judged eval/results/four_way/judged_four_way_full_deepseek_flash.json
+```
+
+### 5.0a QASPER 全量配对对照（`qasper:v0.3-dev`, n=276/276）
+
+![QASPER 四组配对对照实验](../docs/assets/benchmarks/qasper-4way-ds-flash.svg)
+
+| 系统 | R@1 | 证据召回率* | 引用召回 | 章节命中 | 正文 F1 | Token 召回 | 均词数 | **盲评 Score** | **盲评 Correct** | 锚点可定位 | FE 触发 | 平均耗时 | 平均 Token |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 20.04% | 58.76% | — | 0.4% | 17.69% | 67.92% | 76w | 71.74% | 60.14% | 0.0% | 0.0% | 1.62s | 1,611 |
+| Fixed Pipeline | 18.46% | 51.43% | — | 71.7% | 23.23% | 58.74% | 38w | 68.66% | 58.70% | 98.0% | 0.0% | 1.47s | 1,708 |
+| Ajisai Legacy (B8) | 53.03% | 75.15% | — | 87.3% | **25.30%** | 70.12% | 43w | 78.80% | 69.57% | 99.3% | 0.0% | 8.97s | 8,582 |
+| **Ajisai Now (Harness)** | — | **98.25%** | **83.58%** | **92.8%** | 10.95% | **84.92%** | 215w | **86.59%** | **82.25%** | **99.6%** | 13.4% | 8.11s | 38,826 |
+
+<sub>逐题盲评胜负（`Now vs Legacy`）：**45 胜 / 10 负 / 221 平（4.5 : 1）**；**179/276（64.9%）** 题 `Ajisai Now` `F1 < 0.20` 但 Judge 判为 `correct`。</sub>
+
+### 5.0b PeerQA 配对对照（`peerqa:v1.0-UKPLab/PeerQA`, n=20：14 可答 + 6 不可答）
+
+![PeerQA 四组配对对照实验](../docs/assets/benchmarks/peerqa-4way-ds-flash.svg)
+
+| 系统 | R@1 | 证据召回率* | 引用召回 | 正文 F1 | Token 召回 | 均词数 | **盲评 Score** | **盲评 Correct** | 正则拒答 Acc/F1 | **盲评拒答 Acc/F1** | 锚点可定位 | FE 触发 | 平均耗时 | 平均 Token |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 51.19% | 90.48% | — | 17.93% | 29.74% | 78w | 78.57% | 64.29% | 75.0% / 70.6% | **90.0% / 85.7%** | 0.0% | 0.0% | 1.31s | 1,667 |
+| Fixed Pipeline | 47.62% | 81.91% | — | **20.91%** | 28.22% | 47w | 82.14% | 71.43% | 85.0% / 80.0% | 85.0% / 80.0% | 92.9% | 0.0% | 1.40s | 1,898 |
+| Ajisai Legacy (B8) | 81.91% | 91.43% | — | 20.88% | 26.91% | 49w | **89.29%** | **85.71%** | 85.0% / 80.0% | **90.0% / 85.7%** | **100.0%** | 0.0% | 10.72s | 10,801 |
+| **Ajisai Now (Harness)** | — | **100.00%** | **91.43%** | 11.96% | **33.34%** | 211w | 85.71% | 78.57% | **90.0% / 85.7%** | **90.0% / 85.7%** | **100.0%** | 15.0% | 9.90s | 58,848 |
+
+### 5.0c Legacy vs Now 对比图与 ScholarQA-CS 预检记录
+
+![Ajisai Legacy vs Ajisai Now 实测对照](../docs/assets/benchmarks/legacy-vs-now-delta.svg)
+
+- **ScholarQA-CS 预检（`deepseek-flash`, n=3）**：`42f2553e73` 完成并取得 `ALCE P=83.3% / R=62.5% / Rubric=32.9% / 29 核验引用 / 58.4s`（同题 `Fixed` 为 `0/0 / Rubric=2.9%`、`Naive` 为 `0/0 / Rubric=5.0%`）；其余 2 题在 `actions=["compare"]` 下触发 `stagnation_stop` 未能提交 `submit_compare`，因此暂未扩跑 ScholarQA。
+
+---
+
+## 6. 历史评测结果（`gpt-6-luna`, 2026-12-28）
 
 以下结果均基于 **`gpt-6-luna` + 独立运行 `powercontext==1.6.4`（`http://127.0.0.1:8000`）** 实测产出，完整运行 JSON 保存在本地 `eval/results/`（不入库）。
 

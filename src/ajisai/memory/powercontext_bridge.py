@@ -342,12 +342,13 @@ class PowerContextBridge:
                     continue
                 if kind is not None and anchor.kind != kind:
                     continue
-                if doc_ids and anchor.doc_id not in doc_ids:
+                if doc_ids is not None and anchor.doc_id not in doc_ids:
                     continue
                 anchors_by_id[sid] = anchor
 
-        extras = [q.strip() for q in (extra_queries or []) if q.strip()]
-        if extras:
+        if doc_ids is not None and not doc_ids:
+            local_matches: list[SourceAnchor] = []
+        elif extras := [q.strip() for q in (extra_queries or []) if q.strip()]:
             local_matches = await self._local_index.search_anchors_multi_rrf(
                 project_id,
                 [query, *extras],
