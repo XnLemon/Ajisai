@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -15,6 +16,8 @@ class ToolCall(BaseModel):
     id: str
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    raw_arguments: str | None = None
+    parse_error: str | None = None
 
 
 class ToolDefinition(BaseModel):
@@ -57,7 +60,14 @@ class ChatMessage(BaseModel):
                 {
                     "id": tc.id,
                     "type": "function",
-                    "function": {"name": tc.name, "arguments": tc.arguments},
+                    "function": {
+                        "name": tc.name,
+                        "arguments": (
+                            tc.raw_arguments
+                            if tc.raw_arguments is not None
+                            else json.dumps(tc.arguments, ensure_ascii=False)
+                        ),
+                    },
                 }
                 for tc in self.tool_calls
             ]
@@ -71,6 +81,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCall] = Field(default_factory=list)
     model: str = ""
     usage: dict[str, int] = Field(default_factory=dict)
+    finish_reason: str | None = None
 
 
 @runtime_checkable

@@ -71,22 +71,7 @@ class OpenAILLMProvider:
         temperature: float | None = None,
         json_mode: bool = False,
     ) -> ChatResponse:
-        openai_messages = []
-        for msg in messages:
-            d = msg.to_openai_dict()
-            if msg.tool_calls:
-                d["tool_calls"] = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments, ensure_ascii=False),
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ]
-            openai_messages.append(d)
+        openai_messages = [msg.to_openai_dict() for msg in messages]
 
         kwargs: dict[str, Any] = {
             "model": self._model,
@@ -100,19 +85,36 @@ class OpenAILLMProvider:
             kwargs["response_format"] = {"type": "json_object"}
 
         resp = await self._client.chat.completions.create(**kwargs)
-        choice = resp.choices[0].message
+        if not resp.choices:
+            raise RuntimeError("LLM response contained no choices.")
+        first_choice = resp.choices[0]
+        choice = first_choice.message
+        finish_reason = getattr(first_choice, "finish_reason", None)
         parsed_calls: list[ToolCall] = []
         for raw_call in choice.tool_calls or []:
-            raw_args = raw_call.function.arguments or "{}"
-            try:
-                args_dict = json.loads(raw_args)
-            except json.JSONDecodeError:
-                args_dict = {"_raw": raw_args}
+            raw_args = raw_call.function.arguments
+            raw_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {}, ensure_ascii=False)
+            parse_error: str | None = None
+            args_dict: dict[str, Any] = {}
+            if not raw_str.strip():
+                args_dict = {}
+            else:
+                try:
+                    loaded = json.loads(raw_str)
+                except json.JSONDecodeError as exc:
+                    parse_error = f"Invalid JSON arguments: {exc.msg}"
+                else:
+                    if isinstance(loaded, dict):
+                        args_dict = loaded
+                    else:
+                        parse_error = f"Tool arguments must be a JSON object, got {type(loaded).__name__}."
             parsed_calls.append(
                 ToolCall(
-                    id=raw_call.id,
+                    id=raw_call.id or "",
                     name=raw_call.function.name,
-                    arguments=args_dict if isinstance(args_dict, dict) else {"value": args_dict},
+                    arguments=args_dict,
+                    raw_arguments=raw_str,
+                    parse_error=parse_error,
                 )
             )
 
@@ -129,6 +131,7 @@ class OpenAILLMProvider:
             tool_calls=parsed_calls,
             model=resp.model or self._model,
             usage=usage,
+            finish_reason=finish_reason,
         )
 
     async def structured_output(
@@ -137,7 +140,9 @@ class OpenAILLMProvider:
         schema: type[T],
         *,
         temperature: float | None = None,
+        _chat_fn: Any | None = None,
     ) -> T:
+        chat_call = _chat_fn or self.chat
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
         instruction = ChatMessage(
             role="system",
@@ -147,7 +152,7 @@ class OpenAILLMProvider:
         last_error: Exception | None = None
 
         for attempt in range(2):
-            resp = await self.chat(
+            resp = await chat_call(
                 attempt_messages,
                 temperature=temperature,
                 json_mode=(attempt == 0),
