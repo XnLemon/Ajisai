@@ -438,6 +438,52 @@ class LocalIndexStore:
             rows = await cur.fetchall()
         return [self._row_to_anchor(r) for r in rows]
 
+    async def get_neighbor_anchors(
+        self,
+        project_id: str,
+        doc_id: str,
+        chunk_index: int,
+        *,
+        window: int = 1,
+    ) -> list[SourceAnchor]:
+        """Fetch an anchor and up to `window` neighboring chunks on each side within the same doc."""
+        span = max(0, min(window, 3))
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                """
+                SELECT * FROM anchors
+                WHERE project_id = ? AND doc_id = ?
+                  AND chunk_index BETWEEN ? AND ?
+                ORDER BY chunk_index ASC
+                """,
+                (project_id, doc_id, chunk_index - span, chunk_index + span),
+            )
+            rows = await cur.fetchall()
+        return [self._row_to_anchor(r) for r in rows]
+
+    async def list_paper_outline(
+        self,
+        project_id: str,
+        doc_id: str,
+        *,
+        max_sections: int = 20,
+    ) -> list[str]:
+        """Return ordered unique section paths for concise turn-1 paper catalogs."""
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                """
+                SELECT section_path, MIN(chunk_index) AS first_idx
+                FROM anchors
+                WHERE project_id = ? AND kind = 'paper' AND doc_id = ?
+                GROUP BY section_path
+                ORDER BY first_idx ASC
+                LIMIT ?
+                """,
+                (project_id, doc_id, max_sections),
+            )
+            rows = await cur.fetchall()
+        return [str(r["section_path"]) for r in rows if str(r["section_path"]).strip()]
+
     async def search_anchors_fts(
         self,
         project_id: str,

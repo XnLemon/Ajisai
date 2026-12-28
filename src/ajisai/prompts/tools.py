@@ -31,6 +31,39 @@ TOOL_DESCRIPTIONS = {
         "Compare ingested reference papers (and optionally the user's draft) across "
         "research problem, method, metrics/results, innovations, and limitations with anchor citations."
     ),
+    "search_passages": (
+        "Run fast local full-text search (BM25/FTS) over authorized ingested papers without LLM reranking. "
+        "Returns bounded previews with exact `source_id`, `doc_id`, section, and page."
+    ),
+    "read_passage": (
+        "Read the full text of a known `source_id` anchor plus optional neighboring chunks (window 0..2). "
+        "Each returned chunk retains its own verifiable `source_id`."
+    ),
+    "find_evidence": (
+        "Run multi-query RRF retrieval and LLM reranking (with tail guard) over a non-empty subset of "
+        "authorized ingested papers to find evidence for a specific question. Default `mode='rank'`; "
+        "use `mode='verify'` only when deep local replanning and diff-only audit are warranted."
+    ),
+    "extract_evidence_facts": (
+        "Extract structured verbatim EvidenceItem records (quote, fact, qualifier) from already-seen "
+        "`source_id` anchors before final synthesis."
+    ),
+    "update_plan": (
+        "Optional lightweight progress update displaying subtasks and status to the user. "
+        "Does not restrict which tools you may call next."
+    ),
+    "submit_augment": (
+        "Validate and stage grounded literature/evidence augmentation suggestions for the user's draft. "
+        "Rejects unverified, unseen, or out-of-scope citations with actionable errors."
+    ),
+    "submit_compare": (
+        "Validate and stage a structured multi-paper comparison matrix (plus key differences vs draft). "
+        "Rejects unverified, cross-paper mismatched, or out-of-scope citations."
+    ),
+    "submit_rewrite": (
+        "Validate and stage grounded paragraph-level rewrite edits for the user's draft. "
+        "Checks that each `original_excerpt` exists in the draft and prevents duplicate rewrites."
+    ),
 }
 
 # compare_papers extracts one paper at a time before assembling the comparison rows.

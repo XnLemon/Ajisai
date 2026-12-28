@@ -15,6 +15,12 @@ class EvidenceRecord(BaseModel):
     support_type: Literal["direct", "indirect", "contradiction"] = "indirect"
     round_added: int = 1
     aspect_id: str | None = None
+    doc_id: str = ""
+    section_path: str = ""
+    page_start: int | None = None
+    quote: str = ""
+    qualifier: str = ""
+    source_tool: str = ""
 
 
 class ResearchAspect(BaseModel):
@@ -84,6 +90,10 @@ class ResearchState(BaseModel):
     ranked_source_ids: list[str] = Field(default_factory=list)
     evidence_replan_accepted: bool | None = None
     evidence_fallback: bool = False
+    visible_source_ids: list[str] = Field(default_factory=list)
+    scope_version: int = 1
+    compaction_count: int = 0
+    allowed_paper_ids: list[str] | None = None
 
     @classmethod
     def from_plan(cls, plan: Any) -> ResearchState:

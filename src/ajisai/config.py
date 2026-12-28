@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     arxiv_timeout_seconds: float = 12.0
 
     # --- Agent execution limits ---
+    agent_engine: Literal["legacy", "harness"] = "legacy"
+    max_model_steps: int = Field(default=10, ge=1, le=30)
+    max_verify_rounds: int = Field(default=2, ge=0, le=6)
     max_replan_rounds: int = Field(default=3, ge=0, le=10)
     max_tool_calls_per_run: int = Field(default=24, ge=1, le=100)
     max_papers_per_search: int = Field(default=8, ge=1, le=30)
