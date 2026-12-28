@@ -10,7 +10,15 @@ from pydantic import BaseModel, Field
 from ajisai.models.domain import utc_now
 
 EvalArm = Literal["naive_rag", "fixed_pipeline", "ajisai_agent"]
-SuiteName = Literal["citeme", "qasper", "scholarqa"]
+AblationStage = Literal[
+    "single_query",
+    "multi_query_rrf",
+    "plus_rerank",
+    "plus_replan",
+    "plus_memory",
+]
+ArmName = EvalArm | AblationStage
+SuiteName = Literal["citeme", "qasper", "scholarqa", "ablation"]
 
 
 class ALCEClaimCheck(BaseModel):
@@ -44,7 +52,7 @@ class CaseResult(BaseModel):
     """Outcome of evaluating one dataset item under one system arm."""
 
     case_id: str
-    arm: EvalArm
+    arm: ArmName
     completed: bool = True
     metrics: dict[str, float] = Field(default_factory=dict)
     duration_ms: int = 0
@@ -58,7 +66,7 @@ class CaseResult(BaseModel):
 class ArmSummary(BaseModel):
     """Mean aggregated metrics for one system arm across a benchmark suite."""
 
-    arm: EvalArm
+    arm: ArmName
     case_count: int = 0
     completion_rate: float = 0.0
     tool_accuracy: float = 0.0
@@ -73,9 +81,9 @@ class SuiteReport(BaseModel):
     suite: SuiteName
     dataset_source: str
     model_name: str
-    arms: list[EvalArm]
+    arms: list[ArmName]
     case_count: int
     created_at: datetime = Field(default_factory=utc_now)
-    summaries: dict[EvalArm, ArmSummary] = Field(default_factory=dict)
+    summaries: dict[ArmName, ArmSummary] = Field(default_factory=dict)
     cases: list[CaseResult] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)

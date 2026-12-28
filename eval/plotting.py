@@ -6,20 +6,36 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from eval.schemas import EvalArm, SuiteReport
+from eval.schemas import ArmName, SuiteReport
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / ".agents/skills/ajisai-figures/scripts"
 
-ARM_LABELS: dict[EvalArm, str] = {
+ARM_LABELS: dict[str, str] = {
     "naive_rag": "Naive RAG",
     "fixed_pipeline": "Fixed Pipeline",
     "ajisai_agent": "Ajisai Agent (Ours)",
 }
 
-ARM_COLORS: dict[EvalArm, str] = {
+ARM_COLORS: dict[str, str] = {
     "naive_rag": "base_1",
     "fixed_pipeline": "base_2",
     "ajisai_agent": "accent",
+}
+
+STAGE_LABELS: dict[str, str] = {
+    "single_query": "Single Query",
+    "multi_query_rrf": "+Multi-Query RRF",
+    "plus_rerank": "+Rerank",
+    "plus_replan": "+Replan",
+    "plus_memory": "+Memory",
+}
+
+STAGE_COLORS: dict[str, str] = {
+    "single_query": "base_1",
+    "multi_query_rrf": "base_2",
+    "plus_rerank": "#4F5D8C",
+    "plus_replan": "accent",
+    "plus_memory": "sage",
 }
 
 
@@ -48,7 +64,7 @@ def render_suite_charts(
     out_root.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
-    arms = [a for a in report.arms if a in report.summaries]
+    arms: list[ArmName] = [a for a in report.arms if a in report.summaries]
     if not arms:
         return written
 
@@ -177,6 +193,72 @@ def render_suite_charts(
         svg_p, png_p = bars.save(
             out_root / "qasper-summary.svg",
             png_path=(out_root / "qasper-summary.png") if export_png else None,
+            dpi=dpi,
+        )
+        written.extend([p for p in (svg_p, png_p) if p is not None])
+
+    elif report.suite == "ablation":
+        x_labels = [STAGE_LABELS.get(a, a) for a in arms]
+        curve = LineCurveChart(
+            title="Ajisai 五阶控制变量消融曲线（QASPER）",
+            subtitle="同模型 · 同章节锚点 · 同生成核：逐步验证查询融合、重排、重规划与记忆收益",
+            x_labels=x_labels,
+            series=[
+                (
+                    "Recall@1",
+                    [report.summaries[a].metrics.get("recall@1", 0.0) for a in arms],
+                    "base_1",
+                ),
+                (
+                    "Recall@5",
+                    [report.summaries[a].metrics.get("recall@5", 0.0) for a in arms],
+                    "accent",
+                ),
+                (
+                    "Answer F1",
+                    [report.summaries[a].metrics.get("answer_f1", 0.0) for a in arms],
+                    "sage",
+                ),
+            ],
+            y_min=0.0,
+            y_max=1.0,
+            value_fmt="{:.0%}",
+            footnote=footnote,
+            w=960,
+            theme=theme,
+        )
+        svg_p, png_p = curve.save(
+            out_root / "ablation-progression.svg",
+            png_path=(out_root / "ablation-progression.png") if export_png else None,
+            dpi=dpi,
+        )
+        written.extend([p for p in (svg_p, png_p) if p is not None])
+
+        bars = GroupedBarChart(
+            title="Ajisai 五阶消融核心指标对比",
+            subtitle="Single Query → +RRF → +Rerank → +Replan → +Memory",
+            categories=["Recall@1", "Recall@5", "Answer F1"],
+            series=[
+                (
+                    STAGE_LABELS.get(a, a),
+                    [
+                        report.summaries[a].metrics.get("recall@1", 0.0),
+                        report.summaries[a].metrics.get("recall@5", 0.0),
+                        report.summaries[a].metrics.get("answer_f1", 0.0),
+                    ],
+                    STAGE_COLORS.get(a, "accent"),
+                )
+                for a in arms
+            ],
+            y_max=1.0,
+            value_fmt="{:.0%}",
+            footnote=footnote,
+            w=1040,
+            theme=theme,
+        )
+        svg_p, png_p = bars.save(
+            out_root / "ablation-summary.svg",
+            png_path=(out_root / "ablation-summary.png") if export_png else None,
             dpi=dpi,
         )
         written.extend([p for p in (svg_p, png_p) if p is not None])

@@ -17,6 +17,7 @@
 | **`citeme`** | 给论文草稿补全精准引用（`augment`） | [`bethgelab/CiteME`](https://huggingface.co/datasets/bethgelab/CiteME)（本地 CSV / `HF_TOKEN` / `--sample`） | `Recall@1/@3/@5`、`MRR`、工具准确率、`Replan` 补救率 |
 | **`qasper`** | CS 论文全文精读与原文证据定位 | [`allenai/qasper` v0.3 dev](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz)（自动下载缓存 / `--sample`） | 证据 `Recall@1/@3/@5`、章节归因准确率、`Answer F1`、可追溯率 |
 | **`scholarqa`** | 端到端多文献调研综合与引用归因 | [`AkariAsai/ScholarQABench` CS](https://github.com/AkariAsai/ScholarQABench)（自动下载缓存 / `--sample`） | 任务完成率、工具准确率、锚点核验率、**ALCE Citation Precision / Recall** |
+| **`ablation`** | 五阶控制变量消融实验（同模型 / 同章节锚点 / 同生成核） | `allenai/qasper` v0.3 dev / `--sample` | `Single Query → +Multi-Query RRF → +Rerank → +Replan → +Memory` 各阶 `Recall@1/@5` 与正文 `Answer F1` |
 
 ## 3. 快速运行
 
@@ -31,7 +32,10 @@ uv run python -m eval.run qasper --limit 20 --plot-dir eval/figures
 # 3) ScholarQA-CS + ALCE 引用归因三组对照（自动下载 CS 题集，或 --sample 试跑）
 uv run python -m eval.run scholarqa --limit 15 --max-papers 3 --plot-dir eval/figures
 
-# 4) 从已保存的 JSON 结果单独重新出图（--theme print 导出纯白底 300-DPI 论文打印 PNG）
+# 4) 五阶控制变量消融实验（需开启 PowerContext Server 以验证 +Memory 阶段）
+uv run python -m eval.run ablation --limit 12 --plot-dir eval/figures
+
+# 5) 从已保存的 JSON 结果单独重新出图（--theme print 导出纯白底 300-DPI 论文打印 PNG）
 uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures --theme print
 ```
 

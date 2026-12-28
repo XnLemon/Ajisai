@@ -381,3 +381,92 @@ async def test_qasper_replan_triggers_only_when_round1_misses_evidence(tmp_path:
     assert agent_res.metrics["replan_recovery"] == 1.0
     assert agent_res.metrics["recall@5"] == 1.0
     assert "Missing quantitative" in agent_res.details["replan_reason"]
+
+
+async def test_citeme_backward_reference_trace_recovers_foundational_paper() -> None:
+    from eval.runners import run_citeme_ajisai_agent
+
+    class FollowUpOnlySearch(AcademicSearchAggregator):
+        async def search(
+            self,
+            query: str,
+            *,
+            max_results: int = 8,
+            providers: list[str] | None = None,
+        ) -> tuple[list[PaperRecord], list[str]]:
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2401.88888",
+                    title="Follow-Up Agent Tree Search",
+                    authors=["Bob"],
+                    year=2024,
+                    abstract="Extends interleaved reasoning frameworks.",
+                    arxiv_id="2401.88888",
+                    source_provider="openalex",
+                    metadata={"referenced_works": ["W22100"]},
+                )
+            ][:max_results], []
+
+        async def get_references(
+            self, paper: PaperRecord, *, max_results: int = 8
+        ) -> tuple[list[PaperRecord], list[str]]:
+            return [
+                PaperRecord(
+                    paper_id="arxiv:2210.03629",
+                    title="ReAct: Synergizing Reasoning and Acting in Language Models",
+                    authors=["Shunyu Yao"],
+                    year=2023,
+                    abstract="Interleaves reasoning traces and tool actions.",
+                    arxiv_id="2210.03629",
+                    source_provider="openalex",
+                )
+            ][:max_results], []
+
+    citeme_cases, _ = load_citeme_cases(use_sample=True, limit=1)
+    outcome = await run_citeme_ajisai_agent(
+        excerpt=citeme_cases[0].excerpt,
+        llm=OfflineEvalLLM(),
+        search=FollowUpOnlySearch(Settings()),
+        max_results=5,
+    )
+    assert outcome.replan_count == 1
+    assert outcome.ranked_papers[0].paper_id == "arxiv:2210.03629"
+    assert not any(p.paper_id == "arxiv:2210.03629" for p in outcome.round1_papers)
+
+
+async def test_qasper_5stage_ablation_and_charts(tmp_path: Path) -> None:
+    from eval.benchmarks.ablation_eval import run_qasper_ablation
+    from tests.fakes import FakePowerContextClient
+
+    settings = Settings(data_dir=tmp_path / ".ajisai")
+    cases, source = load_qasper_cases(use_sample=True, limit=1)
+    report = await run_qasper_ablation(
+        cases=cases,
+        dataset_source=source,
+        llm=OfflineEvalLLM(),
+        base_settings=settings,
+        powercontext_client=FakePowerContextClient(),
+    )
+    assert report.suite == "ablation"
+    assert list(report.arms) == [
+        "single_query",
+        "multi_query_rrf",
+        "plus_rerank",
+        "plus_replan",
+        "plus_memory",
+    ]
+    for stage in report.arms:
+        assert report.summaries[stage].completion_rate == 1.0
+        assert report.summaries[stage].metrics["traceability"] == 1.0
+    mem_cases = [c for c in report.cases if c.arm == "plus_memory"]
+    assert all(c.details["memory_backend"] == "powercontext" for c in mem_cases)
+
+    fig_dir = tmp_path / "ablation_figs"
+    paths = render_suite_charts(report, out_dir=fig_dir, theme="light", export_png=True, dpi=144)
+    names = {p.name for p in paths}
+    assert {
+        "ablation-progression.svg",
+        "ablation-progression.png",
+        "ablation-summary.svg",
+        "ablation-summary.png",
+    } <= names

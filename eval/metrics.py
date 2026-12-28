@@ -7,7 +7,7 @@ from collections import Counter
 
 from ajisai.models.domain import PaperRecord, ResolvedCitation, SourceAnchor
 from ajisai.providers.base import ChatMessage, LLMProvider
-from eval.schemas import ALCEJudgeOutput, ALCEScores, ArmSummary, CaseResult, EvalArm
+from eval.schemas import ALCEJudgeOutput, ALCEScores, ArmName, ArmSummary, CaseResult
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 _ARXIV_RE = re.compile(r"([0-9]{4}\.[0-9]{4,5})")
@@ -233,7 +233,7 @@ async def evaluate_alce_grounding(
     )
 
 
-def summarize_arm(arm: EvalArm, results: list[CaseResult]) -> ArmSummary:
+def summarize_arm(arm: ArmName, results: list[CaseResult]) -> ArmSummary:
     """Aggregate CaseResults for one arm into mean summary metrics."""
     if not results:
         return ArmSummary(arm=arm)

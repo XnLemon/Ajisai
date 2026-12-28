@@ -14,6 +14,7 @@ from rich.table import Table
 from ajisai.config import get_settings
 from ajisai.providers.factory import create_llm_provider
 from ajisai.tools.academic_clients import AcademicSearchAggregator
+from eval.benchmarks.ablation_eval import DEFAULT_ABLATION_STAGES, run_qasper_ablation
 from eval.benchmarks.citeme_eval import run_citeme_benchmark
 from eval.benchmarks.qasper_eval import run_qasper_benchmark
 from eval.benchmarks.scholarqa_eval import run_scholarqa_benchmark
@@ -21,12 +22,26 @@ from eval.datasets.citeme import load_citeme_cases
 from eval.datasets.qasper import load_qasper_cases
 from eval.datasets.scholarqa import load_scholarqa_cases
 from eval.plotting import render_suite_charts
-from eval.schemas import EvalArm, SuiteReport
+from eval.schemas import AblationStage, EvalArm, SuiteReport
 
-app = typer.Typer(help="Ajisai 3-way thesis benchmark harness (CiteME / QASPER / ScholarQA-CS+ALCE).")
+app = typer.Typer(help="Ajisai 3-way thesis benchmark harness (CiteME / QASPER / ScholarQA-CS+ALCE / Ablation).")
 console = Console()
 
 VALID_ARMS: tuple[EvalArm, ...] = ("naive_rag", "fixed_pipeline", "ajisai_agent")
+VALID_ABLATION_STAGES: tuple[AblationStage, ...] = DEFAULT_ABLATION_STAGES
+
+
+def _parse_stages(raw: str) -> list[AblationStage]:
+    stages: list[AblationStage] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned in VALID_ABLATION_STAGES:
+            stages.append(cleaned)  # type: ignore[arg-type]
+    if not stages:
+        raise typer.BadParameter(
+            f"Select at least one stage among: {', '.join(VALID_ABLATION_STAGES)}"
+        )
+    return stages
 
 
 def _parse_arms(raw: str) -> list[EvalArm]:
@@ -177,6 +192,38 @@ def scholarqa(
             search=search,
             base_settings=settings,
             max_papers=max_papers,
+            on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
+        )
+    )
+    _publish(report, output, plot_dir)
+
+
+@app.command()
+def ablation(
+    limit: int = typer.Option(12, "--limit", "-n", min=1, max=200),
+    stages: str = typer.Option(
+        ",".join(VALID_ABLATION_STAGES),
+        "--stages",
+        help="Comma-separated ablation stages.",
+    ),
+    dataset: Path | None = typer.Option(None, "--dataset", help="Local qasper-dev-v0.3.json file."),
+    sample: bool = typer.Option(False, "--sample", help="Run built-in CS full-text smoke sample."),
+    output: Path | None = typer.Option(None, "--output", "-o"),
+    plot_dir: Path | None = typer.Option(None, "--plot-dir"),
+) -> None:
+    """Run 5-stage controlled QASPER ablation (Single Query -> RRF -> Rerank -> Replan -> Memory)."""
+    selected_stages = _parse_stages(stages)
+    cases, source = load_qasper_cases(dataset_path=dataset, use_sample=sample, limit=limit)
+    settings = get_settings()
+    llm = create_llm_provider(settings)
+
+    report = asyncio.run(
+        run_qasper_ablation(
+            cases=cases,
+            dataset_source=source,
+            stages=selected_stages,
+            llm=llm,
+            base_settings=settings,
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
