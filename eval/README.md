@@ -29,13 +29,16 @@ uv run python -m eval.run citeme --dataset eval/data/DATASET.csv --limit 30 --pl
 # 2) QASPER（自动下载并缓存 v0.3 dev CS 论文集，或 --sample 试跑）
 uv run python -m eval.run qasper --limit 20 --plot-dir eval/figures
 
-# 3) ScholarQA-CS + ALCE 引用归因三组对照（自动下载 CS 题集，或 --sample 试跑）
-uv run python -m eval.run scholarqa --limit 15 --max-papers 3 --plot-dir eval/figures
+# 3) ScholarQA-CS + ALCE 引用归因三组对照（建议在 .env 配置 AJISAI_OPENALEX_API_KEY 以避免匿名 429）
+uv run python -m eval.run scholarqa --limit 15 --max-papers 3 --strict-providers --plot-dir eval/figures
 
 # 4) 五阶控制变量消融实验（需开启 PowerContext Server 以验证 +Memory 阶段）
 uv run python -m eval.run ablation --limit 12 --plot-dir eval/figures
 
-# 5) 从已保存的 JSON 结果单独重新出图（--theme print 导出纯白底 300-DPI 论文打印 PNG）
+# 5) 检索缓存与外部源降级保护（citeme / scholarqa 默认开启 --cache 仅缓存零警告响应；加 --no-cache 强制实网刷新）
+uv run python -m eval.run scholarqa --limit 5 --no-cache --strict-providers --plot-dir eval/figures
+
+# 6) 从已保存的 JSON 结果单独重新出图（--theme print 导出纯白底 300-DPI 论文打印 PNG）
 uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures --theme print
 ```
 
@@ -45,3 +48,58 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 - QASPER 自 v2 计分起，在展开参考文献标题前去除行内引用标记。新版 `answer_f1` 按回答正文计算，`answer_f1_with_citations` 保留原来的带引用计分，二者使用同一次生成。查看 `details.answer_body` 和 `details.answer_with_citations` 可复核。旧报告仅有带引用的 F1，不应直接跨版本比较。
 - `section_attribution` 衡量前五个检索片段的章节命中。扁平组没有章节元数据或结构化引用 ID，当前图中这两项的零值表示系统未提供这些能力。工具指标统计成功执行比例，不能据此判断模型选择是否正确。
 - ScholarQA 的 ALCE 风格评估使用同一模型默认担任评判，按报告和候选片段集合判断支持度，未逐条强制绑定主张与引用。没有原文锚点时无法据此比较归因质量。
+
+## 5. 阶段评测记录（2026-12-28）
+
+以下结果均基于 **`gpt-6-luna` + 独立运行 `powercontext==1.6.4`（`http://127.0.0.1:8000`）** 实测产出，完整运行 JSON 保存在本地 `eval/results/post_batch4/`（不入库）。
+
+### 5.1 CiteME 论文补引检索（`builtin-sample`, n=5）
+
+![CiteME Recall@K](../docs/assets/benchmarks/citeme-recall-curve.svg)
+
+| 系统 | Recall@1 | Recall@3 | Recall@5 | MRR | Replan 补救率 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 0.0% | 0.0% | 0.0% | 0.00 | 0.0% | 1.1s |
+| Fixed Pipeline | 80.0% | 80.0% | 80.0% | 0.80 | 0.0% | 4.1s |
+| **Ajisai Agent** | **80.0%** | **100.0%** | **100.0%** | **0.90** | **20.0%** | **15.5s** |
+
+> 此前纯关键词改写重规划仍未命中的 `ReAct`（`citeme_sample_01`），引入 OpenAlex `referenced_works` 引文回溯后直接从后续论文跳回原文并排到 **#1**（`MRR=1.0`）。
+
+### 5.2 QASPER 全文精读与证据定位（`qasper:v0.3-dev`, n=6）
+
+![QASPER Recall@K](../docs/assets/benchmarks/qasper-recall-curve.svg)
+
+| 系统 | Recall@1 | Recall@3 | Recall@5 | 章节归因 | 正文 F1 | 平均重规划 | Replan 补救率 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG（扁平切块） | 12.5% | 25.0% | 66.7% | 0.0% | 25.7% | 0.00 | 0.0% |
+| Fixed Pipeline | 20.8% | 54.2% | 62.5% | **100.0%** | 31.8% | 0.00 | 0.0% |
+| **Ajisai Agent** | **70.8%** | **91.7%** | **91.7%** | **100.0%** | **32.1%** | **0.67**（2/6 早停） | **33.3%** |
+
+### 5.3 五阶控制变量消融实验（`qasper:v0.3-dev`, n=6）
+
+固定同一模型、同一章节锚点切分与同一结构化生成核，逐阶叠加验证模块贡献：
+
+![Ajisai 五阶消融曲线](../docs/assets/benchmarks/ablation-progression.svg)
+
+| 消融阶段 | Recall@1 | Recall@3 | Recall@5 | 正文 F1 | 可追溯率 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|---:|
+| `Single Query` | 20.8% | 54.2% | 62.5% | 33.4% | 83.3% | 5.6s |
+| **`+Multi-Query RRF`** | **45.8%** | **62.5%** | 62.5% | 33.9% | **100.0%** | 8.3s |
+| **`+Rerank`** | **45.8%** | **75.0%** | **75.0%** | **35.5%** | 83.3% | 13.3s |
+| `+Replan` *(avg 0.67, recovery 16.7%)* | 29.2% | 66.7% | **75.0%** | 30.2% | **100.0%** | 15.9s |
+| `+Memory` *(6/6 真实 `powercontext`)* | 20.8% | 66.7% | 66.7% | 26.8% | 83.3% | 15.4s |
+
+> **诊断结论**：`+Multi-Query RRF` 与 `+Rerank` 带来最稳定、单调的检索与 F1 收益；在**单篇、无状态** QA 上，`+Replan` 收益趋平，而 `+Memory` 的 `prepared_context`/纸卡摘要反而会稀释短答 F1。PowerContext 的作用域记忆价值应在**多文献、跨会话研究项目**中单独开展专项对照验证。
+
+### 5.4 ScholarQA-CS + ALCE 端到端综合（n=2, `max_papers=3`, 0 外部检索警告）
+
+接入 `AJISAI_OPENALEX_API_KEY` 与 `arxiv_timeout_seconds=12.0` 后干净重跑（`--no-cache`，全程 0 次 OpenAlex 429 与 arXiv 超时）：
+
+![ScholarQA-CS + ALCE 对比](../docs/assets/benchmarks/scholarqa-alce-summary.svg)
+
+| 系统 | 锚点核验率 | ALCE Precision | ALCE Recall | 平均核验引用数 | 平均耗时 |
+|---|---:|---:|---:|---:|---:|
+| Fixed Pipeline | 100.0% | 71.4% | 68.8% | 5.0 | 44.5s |
+| **Ajisai Agent** | **100.0%** | **75.0%** | **75.0%** | **8.5** | **98.2s** |
+
+> 相比早期 arXiv 长超时版本（`243.0s`），端到端平均耗时下降 **60%**。局限说明：当前样本量较小（`n=2`），ALCE 为同模型评判，且 `naive_rag` 因 arXiv-only 长句检索易触发限流而未纳入对比；正式论文实验需扩充至 `n=15–30` 并引入跨模型评委。

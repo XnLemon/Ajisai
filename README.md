@@ -8,7 +8,7 @@
 
 - **不自建 RAG，原生接入 PowerContext**：连接独立运行的 [`oceanbase/powercontext`](https://github.com/oceanbase/powercontext) 服务进程，将解析后的论文章节与用户论文草稿写入项目 `Scope` 作为 `Source`，同时在 Ajisai 本地维护轻量 SQLite 锚点索引（`source_id ↔ paper / section / page / bbox`），实现精确到**章节与页码**的确定性引用溯源。
 - **双路径模型接入**：默认通过 **OpenAI-Compatible API** 接入 LLM 与 Embedding，同时抽象 `LLMProvider` / `EmbeddingProvider` 接口，按需支持本地模型（如 Ollama / 本地 OpenAI 端点 + `BAAI/bge-m3`）。
-- **自主规划与受控工具闭环**：轻量异步状态机显式实现 `Plan → Execute → Evaluate → Replan`，支持查询改写、异常降级与多轮补充检索，覆盖 arXiv、OpenAlex、Semantic Scholar、PDF 版面感知解析、PowerContext 记忆召回与多文献对比等受控工具。
+- **自主规划与受控工具闭环**：轻量异步状态机显式实现四态证据驱动循环（`sufficient` / `insufficient_evidence` / `conflicting_evidence` / `coverage_gap`），支持查询改写、**OpenAlex `referenced_works` 引文回溯**、异常降级与分阶段耗时观测，覆盖 arXiv、OpenAlex（支持 API Key 与重试）、Semantic Scholar、PDF 版面感知解析、PowerContext 记忆召回与多文献对比等 7 项受控工具。
 - **面向自己论文的三大核心工作流**：
   - **补充 (`augment`)**：基于参考文献定位草稿缺失的 Related Work、论据缺口与可插入引用。
   - **对比 (`compare`)**：生成“自己论文 vs 参考文献”的结构化对比矩阵（问题 / 方法 / 指标 / 创新点 / 局限性）。
@@ -38,6 +38,10 @@ uv run ajisai serve
 # 6. 运行测试
 uv run pytest
 ```
+
+## 评测与消融基准
+
+仓库内置三组对照基准（**CiteME** / **QASPER** / **ScholarQA-CS + ALCE**）与**五阶控制变量消融实验**，统一输出 Hydrangea Ink SVG / 300-DPI PNG 图表。详见 [eval/README.md](eval/README.md)（含 2026-12-28 阶段实测记录与图表）。
 
 ## 提示词与文案
 
