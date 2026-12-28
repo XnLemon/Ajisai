@@ -10,6 +10,8 @@ interface PdfCanvasViewerProps {
   page: number;
   onPageChange: (page: number) => void;
   onNumPagesChange?: (n: number) => void;
+  highlightBbox?: number[] | null;
+  highlightPage?: number | null;
 }
 
 export function PdfCanvasViewer({
@@ -17,14 +19,18 @@ export function PdfCanvasViewer({
   page,
   onPageChange,
   onNumPagesChange,
+  highlightBbox = null,
+  highlightPage = null,
 }: PdfCanvasViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const highlightRef = useRef<HTMLDivElement | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
 
   const [numPages, setNumPages] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [containerWidth, setContainerWidth] = useState(500);
+  const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +96,7 @@ export function PdfCanvasViewer({
       .then((pdfPage) => {
         if (cancelled) return;
         const baseViewport = pdfPage.getViewport({ scale: 1 });
+        setPageSize({ width: baseViewport.width, height: baseViewport.height });
         const fitScale = (containerWidth / baseViewport.width) * zoom;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = pdfPage.getViewport({ scale: fitScale });
@@ -132,6 +139,46 @@ export function PdfCanvasViewer({
 
   const safePage = numPages > 0 ? Math.min(Math.max(page, 1), numPages) : page;
 
+  const validHighlightStyle = (() => {
+    if (
+      !pageSize ||
+      !highlightBbox ||
+      highlightBbox.length !== 4 ||
+      (highlightPage !== null && highlightPage !== undefined && safePage !== highlightPage)
+    ) {
+      return null;
+    }
+    const [x0, y0, x1, y1] = highlightBbox;
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(y0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(y1) ||
+      x1 <= x0 ||
+      y1 <= y0
+    ) {
+      return null;
+    }
+    const padX = 4;
+    const padY = 3;
+    const cx0 = Math.max(0, x0 - padX);
+    const cy0 = Math.max(0, y0 - padY);
+    const cx1 = Math.min(pageSize.width, x1 + padX);
+    const cy1 = Math.min(pageSize.height, y1 + padY);
+    return {
+      left: `${(cx0 / pageSize.width) * 100}%`,
+      top: `${(cy0 / pageSize.height) * 100}%`,
+      width: `${((cx1 - cx0) / pageSize.width) * 100}%`,
+      height: `${((cy1 - cy0) / pageSize.height) * 100}%`,
+    };
+  })();
+
+  useEffect(() => {
+    if (!rendering && validHighlightStyle && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [rendering, safePage, highlightPage, highlightBbox?.join(",")]);
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-chrome">
       <div ref={containerRef} className="flex-1 overflow-auto p-4">
@@ -152,10 +199,20 @@ export function PdfCanvasViewer({
 
         <div className={`flex justify-center ${loading || error ? "hidden" : ""}`}>
           {/* Keep authentic white paper sheet for PDF legibility even in dark mode */}
-          <canvas
-            ref={canvasRef}
-            className="block rounded-sm border border-hairline bg-white shadow-[0_6px_20px_rgba(0,0,0,0.16)]"
-          />
+          <div className="relative inline-block">
+            <canvas
+              ref={canvasRef}
+              className="block rounded-sm border border-hairline bg-white shadow-[0_6px_20px_rgba(0,0,0,0.16)]"
+            />
+            {validHighlightStyle && (
+              <div
+                ref={highlightRef}
+                aria-label="引用高亮区域"
+                className="pointer-events-none absolute rounded-[3px] bg-sunbeam/22 ring-2 ring-sunbeam/85 transition-opacity"
+                style={validHighlightStyle}
+              />
+            )}
+          </div>
         </div>
       </div>
 

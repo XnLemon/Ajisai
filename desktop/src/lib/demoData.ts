@@ -322,6 +322,7 @@ const DEMO_CITATIONS: ResolvedCitation[] = [
     section_path: "3. Method & Reflection Tokens",
     page_start: 3,
     page_end: 4,
+    bbox: [46, 118, 560, 206],
     excerpt:
       "Self-RAG introduces reflection tokens to adaptively decide when retrieval is needed and to critique whether generated claims are fully supported by retrieved passages.",
     verified: true,
@@ -334,6 +335,7 @@ const DEMO_CITATIONS: ResolvedCitation[] = [
     section_path: "2. Citation Quality Evaluation",
     page_start: 2,
     page_end: 3,
+    bbox: [46, 118, 560, 206],
     excerpt:
       "Citation quality should be evaluated along two decoupled axes: citation recall (whether claims are supported) and citation precision (whether cited sources are actually needed).",
     verified: true,
@@ -346,6 +348,7 @@ const DEMO_CITATIONS: ResolvedCitation[] = [
     section_path: "4. Reference Traversal Analysis",
     page_start: 5,
     page_end: 5,
+    bbox: [46, 118, 560, 206],
     excerpt:
       "Pure lexical or embedding lookup often misses foundational works referenced indirectly; following citation graphs substantially recovers hard attribution cases.",
     verified: true,

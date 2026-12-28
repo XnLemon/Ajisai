@@ -72,6 +72,7 @@ export interface ResolvedCitation {
   section_path: string;
   page_start: number;
   page_end: number;
+  bbox?: number[] | null;
   excerpt: string;
   verified: boolean;
   formatted: string;

@@ -771,6 +771,7 @@ class LocalIndexStore:
                         section_path=anchor.section_path,
                         page_start=anchor.page_start,
                         page_end=anchor.page_end,
+                        bbox=anchor.bbox,
                         excerpt=anchor.excerpt,
                         verified=True,
                         formatted=anchor.format_citation(),

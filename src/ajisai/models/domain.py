@@ -111,6 +111,7 @@ class ResolvedCitation(BaseModel):
     section_path: str
     page_start: int
     page_end: int
+    bbox: list[float] | None = None
     excerpt: str
     verified: bool = True
     formatted: str

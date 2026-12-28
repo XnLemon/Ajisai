@@ -470,6 +470,8 @@ export function InspectorDrawer({
               url={pdfBaseUrl}
               page={pdfCurrentPage}
               onPageChange={onChangePdfPage}
+              highlightBbox={state.pdfTarget.citation?.bbox ?? null}
+              highlightPage={state.pdfTarget.citation?.page_start ?? null}
             />
           </div>
         )}

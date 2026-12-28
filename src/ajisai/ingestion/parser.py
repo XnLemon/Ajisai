@@ -300,6 +300,108 @@ def _extract_page_markdowns(doc: pymupdf.Document) -> list[tuple[int, str, list[
     return fallback_pages
 
 
+def _normalize_heading_key(text: str) -> str:
+    clean = re.sub(r"[*_`#]+", "", text).lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", clean).strip()
+
+
+def _is_duplicate_doc_title(heading: str, doc_title: str) -> bool:
+    hk = _normalize_heading_key(heading)
+    tk = _normalize_heading_key(doc_title)
+    if not hk or not tk:
+        return False
+    if hk == tk:
+        return True
+    if min(len(hk), len(tk)) >= 12 and (hk in tk or tk in hk):
+        return True
+    ht = set(hk.split())
+    tt = set(tk.split())
+    if not ht or not tt:
+        return False
+    union = ht | tt
+    return (len(ht & tt) / len(union)) >= 0.8
+
+
+def _tokenize_for_bbox(text: str) -> set[str]:
+    clean = re.sub(r"-\s*\n\s*", "", text)
+    clean = re.sub(r"[#*_`>]+", " ", clean).lower()
+    words = {w for w in re.findall(r"[a-z0-9]{2,}", clean)}
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", clean)
+    for run in cjk_runs:
+        if len(run) == 1:
+            words.add(run)
+        else:
+            for idx in range(len(run) - 1):
+                words.add(run[idx : idx + 2])
+    return words
+
+
+def _compact_alnum(text: str) -> str:
+    clean = re.sub(r"-\s*\n\s*", "", text).lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", clean)
+
+
+def _locate_chunk_bbox(
+    chunk_text: str,
+    page_size: tuple[float, float],
+    blocks: list[tuple[float, float, float, float, str]],
+) -> list[float] | None:
+    page_w, page_h = page_size
+    if page_w <= 0 or page_h <= 0 or not blocks:
+        return None
+    chunk_tokens = _tokenize_for_bbox(chunk_text)
+    chunk_compact = _compact_alnum(chunk_text)
+    if not chunk_tokens and not chunk_compact:
+        return None
+
+    matched: list[tuple[float, float, float, float]] = []
+    lead_probe = chunk_compact[:42] if len(chunk_compact) >= 18 else ""
+    mid_start = len(chunk_compact) // 2
+    mid_probe = (
+        chunk_compact[mid_start : mid_start + 36]
+        if len(chunk_compact) >= 80
+        else ""
+    )
+
+    for x0, y0, x1, y1, b_text in blocks:
+        if x1 <= x0 or y1 <= y0:
+            continue
+        b_tokens = _tokenize_for_bbox(b_text)
+        b_compact = _compact_alnum(b_text)
+        if not b_compact:
+            continue
+        hit = False
+        if b_tokens and chunk_tokens:
+            overlap_count = len(b_tokens & chunk_tokens)
+            ratio = overlap_count / len(b_tokens)
+            if (overlap_count >= 3 and ratio >= 0.45) or (
+                len(b_tokens) <= 4 and overlap_count == len(b_tokens) and len(b_compact) >= 6
+            ):
+                hit = True
+        if not hit and (
+            (lead_probe and (lead_probe in b_compact or b_compact[:28] in chunk_compact and len(b_compact) >= 18))
+            or (mid_probe and mid_probe in b_compact)
+        ):
+            hit = True
+        if hit:
+            matched.append((x0, y0, x1, y1))
+
+    if not matched:
+        return None
+
+    mx0 = max(0.0, min(b[0] for b in matched))
+    my0 = max(0.0, min(b[1] for b in matched))
+    mx1 = min(page_w, max(b[2] for b in matched))
+    my1 = min(page_h, max(b[3] for b in matched))
+    if mx1 <= mx0 or my1 <= my0:
+        return None
+
+    area_ratio = ((mx1 - mx0) * (my1 - my0)) / (page_w * page_h)
+    if area_ratio > 0.90:
+        return None
+    return [round(mx0, 2), round(my0, 2), round(mx1, 2), round(my1, 2)]
+
+
 def parse_pdf(
     path: str | Path,
     *,
@@ -314,6 +416,18 @@ def parse_pdf(
         meta_title = (doc.metadata or {}).get("title") or ""
         inferred_title = title or meta_title.strip() or pdf_path.stem
         page_markdowns = _extract_page_markdowns(doc)
+        page_blocks: dict[
+            int,
+            tuple[tuple[float, float], list[tuple[float, float, float, float, str]]],
+        ] = {}
+        for idx, page in enumerate(doc):
+            raw_blocks = page.get_text("blocks")
+            text_blocks = [
+                (float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4]))
+                for b in raw_blocks
+                if len(b) >= 7 and int(b[6]) == 0 and str(b[4]).strip()
+            ]
+            page_blocks[idx + 1] = ((float(page.rect.width), float(page.rect.height)), text_blocks)
     finally:
         doc.close()
 
@@ -364,13 +478,19 @@ def parse_pdf(
                 return
             append_to_section(sec_name, sec_level, p_num, segment_text)
             for piece in _split_text_blocks(segment_text, max_chars=max_chunk_chars):
+                p_info = page_blocks.get(p_num)
+                chunk_bbox = (
+                    _locate_chunk_bbox(piece, p_info[0], p_info[1])
+                    if p_info is not None
+                    else p_bbox
+                )
                 chunks.append(
                     ParsedChunk(
                         section_path=sec_name,
                         page_start=p_num,
                         page_end=p_num,
                         chunk_index=len(chunks),
-                        bbox=p_bbox,
+                        bbox=chunk_bbox,
                         text=piece,
                         excerpt=_make_excerpt(piece),
                         content_sha256=_sha256(piece),
@@ -386,9 +506,26 @@ def parse_pdf(
                 else None
             )
             if md_match:
+                level = len(md_match.group(1))
+                heading_text = re.sub(r"[*_`]+", "", md_match.group(2)).strip()
+                is_page1_dup_title = (
+                    page_num == 1
+                    and level == 1
+                    and not stack
+                    and not section_buffers
+                    and _is_duplicate_doc_title(heading_text, inferred_title)
+                )
+                if is_page1_dup_title:
+                    _flush_segment(segment_lines, active_section, active_level, page_num, page_bbox)
+                    segment_lines = []
+                    if not title and heading_text:
+                        inferred_title = heading_text
+                    active_section = "Front Matter"
+                    active_level = 1
+                    continue
                 _flush_segment(segment_lines, active_section, active_level, page_num, page_bbox)
                 segment_lines = []
-                active_level = len(md_match.group(1))
+                active_level = level
                 active_section = _update_heading_stack(stack, active_level, md_match.group(2))
             elif num_match:
                 _flush_segment(segment_lines, active_section, active_level, page_num, page_bbox)
