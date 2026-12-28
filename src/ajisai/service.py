@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import httpx
 
+from ajisai.agent.harness import AgentHarnessRunner
 from ajisai.agent.orchestrator import EventCallback, ResearchAgentOrchestrator
 from ajisai.config import Settings, get_settings
 from ajisai.ingestion.parser import (
@@ -25,6 +26,7 @@ from ajisai.models.agent import ResearchRunResult, ResearchTaskRequest, TraceEve
 from ajisai.models.domain import DraftDocument, PaperRecord, Project
 from ajisai.providers.base import EmbeddingProvider, LLMProvider
 from ajisai.providers.factory import create_embedding_provider, create_llm_provider
+from ajisai.providers.metering import MeteredLLMProvider
 from ajisai.tools.academic_clients import AcademicSearchAggregator
 from ajisai.tools.registry import ToolRegistry
 
@@ -53,6 +55,7 @@ class AjisaiService:
         self.llm = llm or create_llm_provider(self.settings)
         self.embedding = embedding or create_embedding_provider(self.settings)
         self.tool_registry = tool_registry or ToolRegistry()
+        self.harness_registry = ToolRegistry(ToolRegistry.harness_tools())
         self.orchestrator = ResearchAgentOrchestrator(
             settings=self.settings,
             llm=self.llm,
@@ -60,6 +63,14 @@ class AjisaiService:
             memory_bridge=self.memory_bridge,
             search_aggregator=self.search_aggregator,
             tool_registry=self.tool_registry,
+        )
+        self.harness = AgentHarnessRunner(
+            settings=self.settings,
+            llm=self.llm,
+            local_index=self.local_index,
+            memory_bridge=self.memory_bridge,
+            search_aggregator=self.search_aggregator,
+            tool_registry=self.harness_registry,
         )
         # Live subscriber queues for SSE streaming (run_id -> set of asyncio.Queue)
         self._run_subscribers: dict[str, set[asyncio.Queue[TraceEvent | None]]] = {}
@@ -428,9 +439,10 @@ class AjisaiService:
     ) -> ResearchRunResult:
         project = await self.local_index.get_project(project_id)
         if project is None:
-            raise ValueError(f"Project not found: {project_id}")
+            raise LookupError(f"Project not found: {project_id}")
 
         rid = run_id or f"run_{uuid.uuid4().hex[:12]}"
+        engine = request.engine or self.settings.agent_engine
 
         async def _broadcast(event: TraceEvent) -> None:
             for q in list(self._run_subscribers.get(rid, ())):
@@ -439,10 +451,48 @@ class AjisaiService:
                 await on_event(event)
 
         try:
-            return await self.orchestrator.run(project, request, run_id=rid, on_event=_broadcast)
+            if engine == "harness":
+                return await self.harness.run(project, request, run_id=rid, on_event=_broadcast)
+
+            metered = MeteredLLMProvider(self.llm)
+            runner = ResearchAgentOrchestrator(
+                settings=self.settings,
+                llm=metered,
+                local_index=self.local_index,
+                memory_bridge=self.memory_bridge,
+                search_aggregator=self.search_aggregator,
+                tool_registry=self.tool_registry,
+            )
+            result = await runner.run(project, request, run_id=rid, on_event=_broadcast)
+            usage = metered.summary()
+            result.metrics.model_requests = usage.model_requests
+            result.metrics.logical_llm_calls = usage.logical_llm_calls
+            result.metrics.prompt_tokens = usage.prompt_tokens
+            result.metrics.completion_tokens = usage.completion_tokens
+            result.metrics.total_tokens = usage.total_tokens
+            result.metrics.unknown_usage_calls = usage.unknown_usage_calls
+            result.engine_used = "legacy"
+            await self.local_index.save_run(result)
+            return result
         finally:
             for q in list(self._run_subscribers.get(rid, ())):
                 await q.put(None)
+
+    def steer_run(
+        self,
+        run_id: str,
+        instruction: str,
+        *,
+        paper_ids: list[str] | None = None,
+        allow_discovery: bool | None = None,
+    ) -> bool:
+        """Queue a mid-turn steering update for an active harness run."""
+        return self.harness.steer_run(
+            run_id,
+            instruction,
+            paper_ids=paper_ids,
+            allow_discovery=allow_discovery,
+        )
 
     async def start_research_background(
         self,
@@ -452,9 +502,10 @@ class AjisaiService:
         """Spawn a research run in the background and immediately return the initial running record."""
         project = await self.local_index.get_project(project_id)
         if project is None:
-            raise ValueError(f"Project not found: {project_id}")
+            raise LookupError(f"Project not found: {project_id}")
 
         rid = f"run_{uuid.uuid4().hex[:12]}"
+        engine = request.engine or self.settings.agent_engine
         initial = ResearchRunResult(
             run_id=rid,
             project_id=project_id,
@@ -462,6 +513,7 @@ class AjisaiService:
             task=request.task,
             actions=list(request.actions),
             status="running",
+            engine_used=engine,
         )
         await self.local_index.save_run(initial)
         task = asyncio.create_task(self.run_research(project_id, request, run_id=rid))
