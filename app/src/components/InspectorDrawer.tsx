@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { isTauriRuntime, pickLocalPaperFile } from "../lib/tauri.ts";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.tsx";
+import { RichText } from "./RichText.tsx";
 import type {
   DraftDocument,
   IngestSyncResult,
@@ -75,6 +76,8 @@ interface InspectorDrawerProps {
   onPreviewDraftPdf: (draft: DraftDocument, page?: number) => void;
   onPreviewCitationPdf: (citation: ResolvedCitation) => void;
   onChangePdfPage: (page: number) => void;
+  citations?: ResolvedCitation[];
+  onOpenCitation?: (citation: ResolvedCitation) => void;
   demoMode: boolean;
   isOverlay?: boolean;
   widthClass?: string;
@@ -122,6 +125,8 @@ export function InspectorDrawer({
   onPreviewDraftPdf,
   onPreviewCitationPdf,
   onChangePdfPage,
+  citations = [],
+  onOpenCitation,
   demoMode,
   isOverlay = false,
   widthClass,
@@ -567,9 +572,13 @@ export function InspectorDrawer({
                             </button>
                           </div>
                         </div>
-                        <p className="text-[13px] leading-[1.75] whitespace-pre-wrap text-ink-2">
-                          {displayText}
-                        </p>
+                        <div className="text-[13px] text-ink-2">
+                          <RichText
+                            text={displayText}
+                            citations={accepted ? [...accepted.citations, ...citations] : citations}
+                            onOpenCitation={onOpenCitation}
+                          />
+                        </div>
                       </section>
                     );
                   })}
@@ -938,7 +947,13 @@ export function InspectorDrawer({
                   <div className="mb-1.5 text-[12px] font-semibold text-ink">关键差异</div>
                   <ul className="list-disc space-y-1 pl-4 text-[12.5px] leading-relaxed text-ink-2">
                     {run.compare.key_differences_vs_draft.map((d) => (
-                      <li key={d}>{d}</li>
+                      <li key={d}>
+                        <RichText
+                          text={d}
+                          citations={citations}
+                          onOpenCitation={onOpenCitation}
+                        />
+                      </li>
                     ))}
                   </ul>
                 </div>

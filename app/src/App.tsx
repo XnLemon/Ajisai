@@ -598,6 +598,7 @@ export default function App() {
 
   const handleSelectRun = async (run: ResearchRunResult) => {
     stopActiveStream();
+    setIsRunning(run.status === "running");
     setRunError(null);
     setInspector(null);
     const turn: ChatTurn = {
@@ -1143,6 +1144,8 @@ export default function App() {
           onPreviewDraftPdf={handlePreviewDraftPdf}
           onPreviewCitationPdf={handlePreviewCitationPdf}
           onChangePdfPage={handleChangePdfPage}
+          citations={inspectedTurn?.run?.citations ?? []}
+          onOpenCitation={handleOpenCitation}
           demoMode={demoMode}
           isOverlay={inspectorIsOverlay}
           widthClass={inspectorWidthClass}

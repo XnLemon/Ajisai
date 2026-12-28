@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { ResolvedTheme } from "../lib/theme.ts";
+import { RichText, formatShortCitation, formatShortSection } from "./RichText.tsx";
 import type {
   ChatTurn,
   DraftDocument,
@@ -311,6 +312,7 @@ export function ChatStage({
                 const rewriteEdits = turn.run?.rewrite?.edits ?? [];
                 const augmentItems = turn.run?.augment?.suggestions ?? [];
                 const compareRows = turn.run?.compare?.rows ?? [];
+                const turnCitations = turn.run?.citations ?? [];
 
                 return (
                   <div
@@ -366,12 +368,18 @@ export function ChatStage({
 
                       {/* Summary prose (only once run has finished) */}
                       {!turnRunning && turn.run && (
-                        <p className="max-w-[68ch] text-[14.5px] leading-[1.75] text-ink">
-                          {turn.run.rewrite?.summary ||
-                            turn.run.augment?.summary ||
-                            turn.run.compare?.summary ||
-                            "已整理本次分析结果。"}
-                        </p>
+                        <div className="max-w-[68ch] text-[14.5px] text-ink">
+                          <RichText
+                            text={
+                              turn.run.rewrite?.summary ||
+                              turn.run.augment?.summary ||
+                              turn.run.compare?.summary ||
+                              "已整理本次分析结果。"
+                            }
+                            citations={turnCitations}
+                            onOpenCitation={onOpenCitation}
+                          />
+                        </div>
                       )}
 
                       {/* Grounded Rewrite Suggestions */}
@@ -436,22 +444,36 @@ export function ChatStage({
                                 <p className="mb-2.5 text-[12.5px] leading-relaxed text-ink-3 line-through decoration-[var(--strike)]">
                                   {edit.original_excerpt}
                                 </p>
-                                <div className="border-l-2 border-moss pl-3.5 text-[14px] leading-[1.78] text-ink">
-                                  {edit.rewritten_text}
+                                <div className="border-l-2 border-moss pl-3.5 text-[14px] text-ink">
+                                  <RichText
+                                    text={edit.rewritten_text}
+                                    citations={[...edit.citations, ...turnCitations]}
+                                    onOpenCitation={onOpenCitation}
+                                  />
                                 </div>
 
-                                <p className="mt-2.5 text-[12.5px] text-ink-2">{edit.rationale}</p>
+                                <div className="mt-2.5 text-[12.5px] text-ink-2">
+                                  <RichText
+                                    text={edit.rationale}
+                                    citations={[...edit.citations, ...turnCitations]}
+                                    onOpenCitation={onOpenCitation}
+                                  />
+                                </div>
 
                                 {edit.citations.length > 0 && (
-                                  <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1">
+                                  <div className="mt-2.5 flex flex-wrap gap-1.5">
                                     {edit.citations.map((cit) => (
                                       <button
                                         key={cit.source_id}
                                         type="button"
+                                        title={cit.formatted}
                                         onClick={() => onOpenCitation(cit)}
-                                        className="font-mono-meta text-[11px] text-moss underline decoration-moss/35 underline-offset-4 transition hover:decoration-moss"
+                                        className="font-mono-meta inline-flex max-w-full items-center gap-1 rounded-md border border-moss/25 bg-moss-tint px-2 py-0.5 text-[10.5px] text-moss transition hover:border-moss"
                                       >
-                                        {cit.formatted}
+                                        <span className="truncate">{formatShortCitation(cit)}</span>
+                                        <span className="hidden truncate text-ink-3 sm:inline">
+                                          · §{formatShortSection(cit.section_path)}
+                                        </span>
                                       </button>
                                     ))}
                                   </div>
@@ -485,19 +507,27 @@ export function ChatStage({
                                   缺口：{item.gap_description}
                                 </span>
                               </div>
-                              <p className="text-[13.5px] leading-[1.7] text-ink-2">
-                                {item.suggested_addition}
-                              </p>
+                              <div className="text-[13.5px] text-ink-2">
+                                <RichText
+                                  text={item.suggested_addition}
+                                  citations={[...item.citations, ...turnCitations]}
+                                  onOpenCitation={onOpenCitation}
+                                />
+                              </div>
                               {item.citations.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                                <div className="mt-2 flex flex-wrap gap-1.5">
                                   {item.citations.map((cit) => (
                                     <button
                                       key={cit.source_id}
                                       type="button"
+                                      title={cit.formatted}
                                       onClick={() => onOpenCitation(cit)}
-                                      className="font-mono-meta text-[11px] text-moss underline decoration-moss/35 underline-offset-4 hover:decoration-moss"
+                                      className="font-mono-meta inline-flex max-w-full items-center gap-1 rounded-md border border-moss/25 bg-moss-tint px-2 py-0.5 text-[10.5px] text-moss transition hover:border-moss"
                                     >
-                                      {cit.formatted}
+                                      <span className="truncate">{formatShortCitation(cit)}</span>
+                                      <span className="hidden truncate text-ink-3 sm:inline">
+                                        · §{formatShortSection(cit.section_path)}
+                                      </span>
                                     </button>
                                   ))}
                                 </div>
