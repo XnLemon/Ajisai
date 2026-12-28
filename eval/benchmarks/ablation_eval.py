@@ -8,7 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ajisai.agent.evidence import EvidencePipelineConfig, retrieve_and_extract_evidence
+from ajisai.agent.evidence import (
+    EvidencePipelineConfig,
+    EvidencePipelineResult,
+    extract_evidence_items,
+    retrieve_and_extract_evidence,
+)
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_text
 from ajisai.memory.local_index import LocalIndexStore
@@ -81,7 +86,8 @@ async def _run_single_ablation_case(
     settings: Settings,
     top_k: int,
     powercontext_client: Any | None = None,
-) -> CaseResult:
+    reused_retrieval: tuple[EvidencePipelineResult, int] | None = None,
+) -> tuple[CaseResult, EvidencePipelineResult, int]:
     started = time.perf_counter()
     store = LocalIndexStore(settings.db_path)
     await store.init()
@@ -128,17 +134,46 @@ async def _run_single_ablation_case(
     else:
         await store.upsert_anchors(anchors)
 
-    pipe_res = await retrieve_and_extract_evidence(
-        query=case.question,
-        project_id=proj.project_id,
-        local_index=store,
-        llm=llm,
-        config=cfg,
-        context_title=case.paper_title,
-        kind="paper",
-        memory_bridge=bridge,
-        scope_id=scope_id if bridge is not None else None,
-    )
+    reused_from_stage: str | None = None
+    extra_retrieval_ms = 0
+    if stage == "plus_extraction" and reused_retrieval is not None:
+        base_res, extra_retrieval_ms = reused_retrieval
+        pipe_res = EvidencePipelineResult(
+            anchors=list(base_res.anchors),
+            round1_anchors=list(base_res.round1_anchors),
+            evidence_items=[],
+            prepared_context=base_res.prepared_context,
+            memory_hits_text=base_res.memory_hits_text,
+            memory_backend=base_res.memory_backend,
+            tool_calls=base_res.tool_calls,
+            ok_calls=base_res.ok_calls,
+            replan_count=base_res.replan_count,
+            replan_reason=base_res.replan_reason,
+        )
+        if pipe_res.anchors:
+            pipe_res.evidence_items = await extract_evidence_items(
+                llm=llm,
+                query=case.question,
+                anchors=pipe_res.anchors,
+                context_title=case.paper_title,
+                temperature=cfg.decision_temperature,
+            )
+        retrieval_ms = extra_retrieval_ms
+        reused_from_stage = "plus_replan"
+    else:
+        ret_started = time.perf_counter()
+        pipe_res = await retrieve_and_extract_evidence(
+            query=case.question,
+            project_id=proj.project_id,
+            local_index=store,
+            llm=llm,
+            config=cfg,
+            context_title=case.paper_title,
+            kind="paper",
+            memory_bridge=bridge,
+            scope_id=scope_id if bridge is not None else None,
+        )
+        retrieval_ms = int((time.perf_counter() - ret_started) * 1000)
 
     # Identical grounded generator and deterministic citation verifier across all stages
     structured = await llm.structured_output(
@@ -199,6 +234,8 @@ async def _run_single_ablation_case(
         "answer_body": answer_body,
         "extracted_evidence_count": len(pipe_res.evidence_items),
     }
+    if reused_from_stage is not None:
+        details["reused_from_stage"] = reused_from_stage
     if pipe_res.round1_anchors and cfg.evidence_replan:
         r1_scores = evidence_recall_at_k(pipe_res.round1_anchors, case.gold_evidences, ks=(5,))
         metrics["replan_recovery"] = (
@@ -210,17 +247,21 @@ async def _run_single_ablation_case(
         if pipe_res.replan_reason:
             details["replan_reason"] = pipe_res.replan_reason
 
-    elapsed = int((time.perf_counter() - started) * 1000)
-    return CaseResult(
-        case_id=case.case_id,
-        arm=stage,
-        completed=bool(answer_body.strip()),
-        metrics=metrics,
-        duration_ms=elapsed,
-        tool_calls=pipe_res.tool_calls,
-        successful_tool_calls=pipe_res.ok_calls,
-        replan_count=pipe_res.replan_count,
-        details=details,
+    elapsed = int((time.perf_counter() - started) * 1000) + extra_retrieval_ms
+    return (
+        CaseResult(
+            case_id=case.case_id,
+            arm=stage,
+            completed=bool(answer_body.strip()),
+            metrics=metrics,
+            duration_ms=elapsed,
+            tool_calls=pipe_res.tool_calls,
+            successful_tool_calls=pipe_res.ok_calls,
+            replan_count=pipe_res.replan_count,
+            details=details,
+        ),
+        pipe_res,
+        retrieval_ms,
     )
 
 
@@ -243,6 +284,7 @@ async def run_qasper_ablation(
     with tempfile.TemporaryDirectory(prefix="ajisai_ablation_") as tmp_dir:
         tmp_root = Path(tmp_dir)
         for idx, case in enumerate(cases, start=1):
+            replan_cache: tuple[EvidencePipelineResult, int] | None = None
             for stage in selected:
                 if on_progress:
                     on_progress(f"[Ablation {idx}/{len(cases)}] stage={stage} paper={case.paper_id}")
@@ -250,14 +292,17 @@ async def run_qasper_ablation(
                     update={"data_dir": tmp_root / f"{stage}_{idx}"}
                 )
                 try:
-                    res = await _run_single_ablation_case(
+                    res, pipe_res, ret_ms = await _run_single_ablation_case(
                         stage=stage,
                         case=case,
                         llm=llm,
                         settings=stage_settings,
                         top_k=top_k,
                         powercontext_client=powercontext_client,
+                        reused_retrieval=replan_cache if stage == "plus_extraction" else None,
                     )
+                    if stage == "plus_replan":
+                        replan_cache = (pipe_res, ret_ms)
                 except Exception as exc:
                     res = CaseResult(
                         case_id=case.case_id,

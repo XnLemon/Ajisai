@@ -249,3 +249,104 @@ async def test_extract_evidence_filters_hallucinated_ids_and_feeds_orchestrator(
     )
     assert res.status == "completed"
     assert "Extracted Evidence Facts:" in llm.workflow_prompt
+
+
+async def test_rerank_and_sufficiency_see_mid_chunk_evidence_past_360_chars(tmp_path: Path) -> None:
+    store = LocalIndexStore(tmp_path / "mid_chunk.db")
+    await store.init()
+    proj = Project(project_id="proj_mid", title="Word Order Study", scope_id="scope_mid")
+    await store.create_project(proj)
+
+    padding = " ".join(["Vocabulary statistics and token frequency baselines are summarized here."] * 14)
+    assert len(padding) > 800
+    late_fact = "We apply the CFILT-preorder system with a bilingual dictionary to match words before reordering."
+    parsed = parse_markdown(
+        "# Word Order Study\n\n"
+        "## Introduction\nThis paper explores how to match words before reordering in low-resource translation.\n\n"
+        f"## Network\n{padding} {late_fact}\n"
+    )
+    anchors = build_source_anchors(
+        parsed, project_id=proj.project_id, scope_id=proj.scope_id, kind="paper", doc_id="arxiv:2502.1"
+    )
+    await store.upsert_anchors(anchors)
+    net_anchor = next(a for a in anchors if a.section_path == "Network")
+    assert net_anchor.text.find("CFILT-preorder") > 800
+
+    class _LateFactLLM(_EvidenceLLM):
+        def __init__(self) -> None:
+            super().__init__(sufficient_round1=True)
+            self.check_prompts: list[str] = []
+            self.rerank_prompts: list[str] = []
+            self.rerank_calls = 0
+
+        async def structured_output(self, messages, schema, *, temperature=None):
+            joined = "\n".join(m.content for m in messages)
+            if schema is EvidenceCheck:
+                self.check_prompts.append(joined)
+                has_fact = "CFILT-preorder" in joined
+                return schema.model_validate(
+                    {
+                        "sufficient": has_fact,
+                        "missing_info": "" if has_fact else "Missing reordering system name",
+                        "rewritten_queries": [] if has_fact else ["CFILT-preorder bilingual dictionary"],
+                    }
+                )
+            if schema is AnchorRerank:
+                self.rerank_calls += 1
+                self.rerank_prompts.append(joined)
+                lines = [ln for ln in joined.splitlines() if ln.startswith("[ajisai:")]
+                ordered = sorted(lines, key=lambda ln: 0 if "CFILT-preorder" in ln else 1)
+                ids = [ln[1:].split("]", 1)[0] for ln in ordered]
+                return schema.model_validate({"ranked_source_ids": ids})
+            return await super().structured_output(messages, schema, temperature=temperature)
+
+    llm = _LateFactLLM()
+    res = await retrieve_and_extract_evidence(
+        query="How do they match words before reordering?",
+        project_id=proj.project_id,
+        local_index=store,
+        llm=llm,
+        config=EvidencePipelineConfig(
+            top_k=2,
+            conditional_expand=True,
+            rerank=True,
+            evidence_replan=True,
+        ),
+    )
+    assert llm.check_prompts and "CFILT-preorder" in llm.check_prompts[0]
+    assert llm.rerank_calls == 1
+    assert "CFILT-preorder" in llm.rerank_prompts[0]
+    assert res.replan_count == 0
+    assert res.anchors[0].section_path == "Network"
+
+    # Also verify conditional_expand triggers replan only on miss and still reranks once at the end
+    class _MissThenHitLLM(_LateFactLLM):
+        async def structured_output(self, messages, schema, *, temperature=None):
+            if schema is EvidenceCheck:
+                joined = "\n".join(m.content for m in messages)
+                self.check_prompts.append(joined)
+                return schema.model_validate(
+                    {
+                        "sufficient": False,
+                        "missing_info": "Need bilingual dictionary detail",
+                        "rewritten_queries": ["CFILT-preorder bilingual dictionary"],
+                    }
+                )
+            return await super().structured_output(messages, schema, temperature=temperature)
+
+    llm_replan = _MissThenHitLLM()
+    res2 = await retrieve_and_extract_evidence(
+        query="How do they match words before reordering?",
+        project_id=proj.project_id,
+        local_index=store,
+        llm=llm_replan,
+        config=EvidencePipelineConfig(
+            top_k=1,
+            conditional_expand=True,
+            rerank=True,
+            evidence_replan=True,
+        ),
+    )
+    assert res2.replan_count == 1
+    assert llm_replan.rerank_calls == 1
+    assert res2.anchors[0].section_path == "Network"

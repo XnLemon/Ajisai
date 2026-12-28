@@ -500,7 +500,13 @@ async def test_qasper_5stage_ablation_and_charts(tmp_path: Path) -> None:
         assert report.summaries[stage].completion_rate == 1.0
         assert report.summaries[stage].metrics["traceability"] == 1.0
     ext_cases = [c for c in report.cases if c.arm == "plus_extraction"]
+    replan_by_id = {c.case_id: c for c in report.cases if c.arm == "plus_replan"}
     assert all(c.details["extracted_evidence_count"] == 1 for c in ext_cases)
+    for ext_case in ext_cases:
+        rep_case = replan_by_id[ext_case.case_id]
+        assert ext_case.details["reused_from_stage"] == "plus_replan"
+        for metric_key in ("recall@1", "recall@3", "recall@5"):
+            assert ext_case.metrics[metric_key] == rep_case.metrics[metric_key]
 
     # Optional PowerContext memory stage remains wired cleanly
     mem_report = await run_qasper_ablation(

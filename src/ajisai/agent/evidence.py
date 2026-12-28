@@ -52,6 +52,7 @@ class EvidencePipelineConfig:
     use_memory_bridge: bool = False
     original_query_weight: float = 1.35
     decision_temperature: float = 0.0
+    max_preview_chars: int = 1400
 
 
 @dataclass
@@ -120,6 +121,24 @@ async def _propose_queries(
     return [q.strip() for q in plan.queries if q.strip()][:2]
 
 
+def _merge_unique_anchors(
+    primary: list[SourceAnchor],
+    secondary: list[SourceAnchor],
+    limit: int,
+) -> list[SourceAnchor]:
+    """Combine primary anchors with unseen secondary anchors up to `limit`."""
+    merged: list[SourceAnchor] = []
+    seen: set[str] = set()
+    for anchor in (*primary, *secondary):
+        if anchor.source_id in seen:
+            continue
+        seen.add(anchor.source_id)
+        merged.append(anchor)
+        if len(merged) >= limit:
+            break
+    return merged
+
+
 async def _rerank_candidates(
     llm: LLMProvider,
     query: str,
@@ -127,11 +146,12 @@ async def _rerank_candidates(
     *,
     context_title: str = "",
     temperature: float = 0.0,
+    max_preview_chars: int = 1400,
 ) -> list[SourceAnchor]:
     if len(candidates) <= 1:
         return list(candidates)
     preview = "\n\n".join(
-        f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}" for a in candidates
+        f"[{a.source_id}] (§{a.section_path}): {a.text[:max_preview_chars]}" for a in candidates
     )
     header = f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
     reranked = await llm.structured_output(
@@ -162,9 +182,10 @@ async def _check_evidence_sufficiency(
     *,
     context_title: str = "",
     temperature: float = 0.0,
+    max_preview_chars: int = 1400,
 ) -> EvidenceCheck:
     preview = "\n\n".join(
-        f"[{a.source_id}] (§{a.section_path}): {a.text[:360]}" for a in anchors
+        f"[{a.source_id}] (§{a.section_path}): {a.text[:max_preview_chars]}" for a in anchors
     )
     header = f"Paper: {context_title}\nQuestion: {query}" if context_title else f"Question: {query}"
     return await llm.structured_output(
@@ -273,54 +294,96 @@ async def retrieve_and_extract_evidence(
     fetch_limit = pool_k if (config.rerank or config.evidence_replan) else top_k
     pool = await _fetch_pool(initial_queries, [1.0] * len(initial_queries), fetch_limit)
 
-    if config.rerank and len(pool) > 1:
-        round1_ranked = await _rerank_candidates(
-            llm,
-            query,
-            pool[:pool_k],
-            context_title=context_title,
-            temperature=config.decision_temperature,
-        )
-    else:
-        round1_ranked = list(pool)
+    if config.conditional_expand:
+        round1_top = pool[:top_k]
+        result.round1_anchors = round1_top
+        candidate_pool = pool[:pool_k]
 
-    round1_top = round1_ranked[:top_k]
-    result.round1_anchors = round1_top
-    final_anchors = round1_top
-
-    if config.evidence_replan:
-        check = await _check_evidence_sufficiency(
-            llm,
-            query,
-            round1_top,
-            context_title=context_title,
-            temperature=config.decision_temperature,
-        )
-        seen_q = {q.lower() for q in initial_queries}
-        rewritten = [
-            q.strip()
-            for q in check.rewritten_queries
-            if q.strip() and q.strip().lower() not in seen_q
-        ][:2]
-        if not check.sufficient and rewritten:
-            result.replan_count = 1
-            result.replan_reason = check.missing_info.strip()
-            result.tool_calls += len(rewritten)
-            result.ok_calls += len(rewritten)
-            combined_extras = [*initial_queries, *rewritten]
-            combined_weights = [*([1.0] * len(initial_queries)), *([1.15] * len(rewritten))]
-            pool2 = await _fetch_pool(combined_extras, combined_weights, pool_k)
-            if config.rerank and len(pool2) > 1:
-                ranked2 = await _rerank_candidates(
-                    llm,
-                    query,
-                    pool2[:pool_k],
-                    context_title=context_title,
-                    temperature=config.decision_temperature,
+        if config.evidence_replan:
+            check = await _check_evidence_sufficiency(
+                llm,
+                query,
+                round1_top,
+                context_title=context_title,
+                temperature=config.decision_temperature,
+                max_preview_chars=config.max_preview_chars,
+            )
+            rewritten = [q.strip() for q in check.rewritten_queries if q.strip()][:2]
+            if not check.sufficient and rewritten:
+                result.replan_count = 1
+                result.replan_reason = check.missing_info.strip()
+                result.tool_calls += len(rewritten)
+                result.ok_calls += len(rewritten)
+                pool2 = await _fetch_pool(rewritten, [1.15] * len(rewritten), pool_k)
+                candidate_pool = _merge_unique_anchors(
+                    pool2, round1_top, limit=max(pool_k, top_k * 2)
                 )
-            else:
-                ranked2 = list(pool2)
-            final_anchors = ranked2[:top_k]
+
+        if config.rerank and len(candidate_pool) > 1:
+            ranked = await _rerank_candidates(
+                llm,
+                query,
+                candidate_pool,
+                context_title=context_title,
+                temperature=config.decision_temperature,
+                max_preview_chars=config.max_preview_chars,
+            )
+            final_anchors = ranked[:top_k]
+        else:
+            final_anchors = candidate_pool[:top_k]
+    else:
+        if config.rerank and len(pool) > 1:
+            round1_ranked = await _rerank_candidates(
+                llm,
+                query,
+                pool[:pool_k],
+                context_title=context_title,
+                temperature=config.decision_temperature,
+                max_preview_chars=config.max_preview_chars,
+            )
+        else:
+            round1_ranked = list(pool)
+
+        round1_top = round1_ranked[:top_k]
+        result.round1_anchors = round1_top
+        final_anchors = round1_top
+
+        if config.evidence_replan:
+            check = await _check_evidence_sufficiency(
+                llm,
+                query,
+                round1_top,
+                context_title=context_title,
+                temperature=config.decision_temperature,
+                max_preview_chars=config.max_preview_chars,
+            )
+            seen_q = {q.lower() for q in initial_queries}
+            rewritten = [
+                q.strip()
+                for q in check.rewritten_queries
+                if q.strip() and q.strip().lower() not in seen_q
+            ][:2]
+            if not check.sufficient and rewritten:
+                result.replan_count = 1
+                result.replan_reason = check.missing_info.strip()
+                result.tool_calls += len(rewritten)
+                result.ok_calls += len(rewritten)
+                pool2 = await _fetch_pool(rewritten, [1.15] * len(rewritten), pool_k)
+                merged_pool = _merge_unique_anchors(
+                    pool2, round1_top, limit=max(pool_k, top_k * 2)
+                )
+                if config.rerank and len(merged_pool) > 1:
+                    ranked2 = await _rerank_candidates(
+                        llm,
+                        query,
+                        merged_pool,
+                        context_title=context_title,
+                        temperature=config.decision_temperature,
+                        max_preview_chars=config.max_preview_chars,
+                    )
+                else:
+                    ranked2 = merged_pool
+                final_anchors = ranked2[:top_k]
 
     result.anchors = final_anchors
     if config.extract_evidence and final_anchors:
