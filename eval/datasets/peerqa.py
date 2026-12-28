@@ -20,8 +20,8 @@ from pydantic import BaseModel, Field
 
 DEFAULT_CACHE_DIR = Path("eval/.cache")
 PEERQA_ZIP_URL = (
-    "https://tudatalib.ulb.tu-darmstadt.de/bitstream/handle/tudatalib/4467/"
-    "peerqa-data-v1.0.zip?sequence=5&isAllowed=y"
+    "https://tudatalib.ulb.tu-darmstadt.de/server/api/core/bitstreams/"
+    "b7d21b66-d7eb-4828-8226-4fc2e87ce994/content"
 )
 
 
