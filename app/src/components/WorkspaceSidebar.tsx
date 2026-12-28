@@ -47,10 +47,11 @@ interface WorkspaceSidebarProps {
 
 function AjisaiMark() {
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" className="shrink-0">
-      <rect width="20" height="20" rx="5" fill="var(--btn-bg)" />
-      <circle cx="10" cy="10" r="3.2" fill="var(--sunbeam)" />
-    </svg>
+    <img
+      src="/ajisai-icon.png"
+      alt="Ajisai"
+      className="h-6 w-6 shrink-0 rounded-md object-cover ring-1 ring-hairline"
+    />
   );
 }
 
