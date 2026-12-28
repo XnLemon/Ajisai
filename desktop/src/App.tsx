@@ -645,6 +645,33 @@ export default function App() {
     });
   };
 
+  const handleCancelRun = async () => {
+    const activeTurn = [...turns].reverse().find((t) => t.status === "running");
+    stopActiveStream();
+    setIsRunning(false);
+    if (!activeTurn) return;
+
+    if (!demoMode && activeTurn.run?.run_id) {
+      try {
+        const cancelled = await api.cancelRun(activeTurn.run.run_id);
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.turn_id === activeTurn.turn_id
+              ? { ...t, run: cancelled, status: "cancelled" }
+              : t,
+          ),
+        );
+        setRuns((prev) => prev.map((r) => (r.run_id === cancelled.run_id ? cancelled : r)));
+        return;
+      } catch {
+        // fall through to local cancelled state update
+      }
+    }
+    setTurns((prev) =>
+      prev.map((t) => (t.turn_id === activeTurn.turn_id ? { ...t, status: "cancelled" } : t)),
+    );
+  };
+
   const handleSubmit = async (promptOverride?: string) => {
     const task = (promptOverride ?? question).trim();
     if (!task || isRunning) return;
@@ -738,7 +765,11 @@ export default function App() {
                 : t,
             ),
           );
-          if (evt.event_type === "run_completed" || evt.event_type === "run_failed") {
+          if (
+            evt.event_type === "run_completed" ||
+            evt.event_type === "run_failed" ||
+            evt.event_type === "run_cancelled"
+          ) {
             void Promise.all([api.getRun(initialRun.run_id), api.listPapers(projectId)])
               .then(([finalRun, updatedPapers]) => {
                 setTurns((prev) =>
@@ -1115,6 +1146,7 @@ export default function App() {
         onDismissMagpieBanner={() => setMagpieBannerDismissed(true)}
         extractEvidence={extractEvidence}
         onToggleExtractEvidence={() => setExtractEvidence((v) => !v)}
+        onCancelRun={() => void handleCancelRun()}
         onQuestionChange={setQuestion}
         onToggleAction={toggleAction}
         onSubmit={(override) => void handleSubmit(override)}

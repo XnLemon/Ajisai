@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from abc import ABC, abstractmethod
@@ -200,7 +201,7 @@ class DownloadAndIngestPaperTool(ControlledTool):
                 download_warning = f"PDF download failed ({exc}); fell back to abstract ingestion."
 
         if local_pdf_path is not None and local_pdf_path.exists():
-            parsed = parse_pdf(local_pdf_path, title=paper.title)
+            parsed = await asyncio.to_thread(parse_pdf, local_pdf_path, title=paper.title)
         else:
             fallback_text = (
                 f"# {paper.title}\n\n"

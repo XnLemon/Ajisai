@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from pathlib import Path
@@ -336,7 +337,7 @@ class AjisaiService:
             raise ValueError(f"Project not found: {project_id}")
 
         if file_path is not None:
-            parsed = parse_file(file_path, title=title)
+            parsed = await asyncio.to_thread(parse_file, file_path, title=title)
             source_path_str = str(Path(file_path).resolve())
         elif content is not None:
             if fmt == "text":
@@ -389,7 +390,7 @@ class AjisaiService:
             raise ValueError(f"Project not found: {project_id}")
 
         path = Path(file_path)
-        parsed = parse_file(path, title=title)
+        parsed = await asyncio.to_thread(parse_file, path, title=title)
         paper_id = f"local:{uuid.uuid4().hex[:10]}"
         paper = PaperRecord(
             paper_id=paper_id,
@@ -467,6 +468,32 @@ class AjisaiService:
         self._background_tasks[rid] = task
         task.add_done_callback(lambda _: self._background_tasks.pop(rid, None))
         return initial
+
+    async def cancel_run(self, run_id: str) -> ResearchRunResult | None:
+        """Cancel an active background research run and mark it cancelled idempotently."""
+        run = await self.local_index.get_run(run_id)
+        if run is None:
+            return None
+        if run.status != "running":
+            return run
+
+        task = self._background_tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
+
+        updated = await self.local_index.get_run(run_id)
+        if updated is not None and updated.status == "running":
+            from ajisai.models.domain import utc_now
+
+            updated.status = "cancelled"
+            updated.error = "Cancelled by user"
+            updated.completed_at = utc_now()
+            await self.local_index.save_run(updated)
+            for q in list(self._run_subscribers.get(run_id, ())):
+                await q.put(None)
+        return updated
 
     def subscribe_run_events(self, run_id: str) -> asyncio.Queue[TraceEvent | None]:
         queue: asyncio.Queue[TraceEvent | None] = asyncio.Queue()

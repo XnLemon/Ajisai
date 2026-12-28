@@ -11,7 +11,8 @@ export type TraceEventType =
   | "replan_triggered"
   | "workflow_completed"
   | "run_completed"
-  | "run_failed";
+  | "run_failed"
+  | "run_cancelled";
 
 export interface HealthStatus {
   status: string;
@@ -182,7 +183,7 @@ export interface ResearchRunResult {
   draft_id: string | null;
   task: string;
   actions: WorkflowAction[];
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "cancelled";
   plan: ResearchPlan | null;
   papers_used: string[];
   augment: AugmentOutput | null;
@@ -228,7 +229,7 @@ export interface ChatTurn {
   focused_section: string | null;
   run: ResearchRunResult | null;
   events: TraceEvent[];
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "cancelled";
   error?: string | null;
 }
 

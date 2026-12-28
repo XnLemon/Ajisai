@@ -27,6 +27,7 @@
   "progress.rewrite": "Suggested edits: {count}.",
   "progress.run_completed": "Research completed.",
   "progress.run_failed": "Research failed.",
+  "progress.run_cancelled": "Research cancelled.",
   "evaluation.no_papers": "No relevant papers ingested yet.",
   "evaluation.empty": "No papers were ingested in this round.",
   "evaluation.more": "Additional references needed.",

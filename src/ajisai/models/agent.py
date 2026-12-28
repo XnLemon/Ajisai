@@ -38,6 +38,7 @@ TraceEventType = Literal[
     "workflow_completed",
     "run_completed",
     "run_failed",
+    "run_cancelled",
 ]
 
 
@@ -267,7 +268,7 @@ class ResearchRunResult(BaseModel):
     draft_id: str | None = None
     task: str
     actions: list[WorkflowAction] = Field(default_factory=list)
-    status: Literal["running", "completed", "failed"] = "running"
+    status: Literal["running", "completed", "failed", "cancelled"] = "running"
     plan: ResearchPlan | None = None
     papers_used: list[str] = Field(default_factory=list)
     augment: AugmentOutput | None = None

@@ -27,6 +27,7 @@
   "progress.rewrite": "已生成 {count} 条改写建议。",
   "progress.run_completed": "研究任务已完成。",
   "progress.run_failed": "研究任务失败。",
+  "progress.run_cancelled": "研究任务已取消。",
   "evaluation.no_papers": "尚未收录相关论文",
   "evaluation.empty": "本轮检索没有论文入库。",
   "evaluation.more": "需要更多参考文献",

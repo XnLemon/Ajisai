@@ -1011,6 +1011,13 @@ export function InspectorDrawer({
                     </div>
                   );
                 }
+                if (evt.event_type === "run_cancelled") {
+                  return (
+                    <div key={evt.event_id} className="text-[12.5px] text-ink-3">
+                      已取消任务
+                    </div>
+                  );
+                }
                 return null;
               })}
             </div>

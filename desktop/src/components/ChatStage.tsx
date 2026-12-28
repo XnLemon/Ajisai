@@ -7,11 +7,11 @@ import {
   Copy,
   Cpu,
   FileText,
-  Loader2,
   Moon,
   PanelLeft,
   Paperclip,
   Sparkles,
+  Square,
   Sun,
   X,
 } from "lucide-react";
@@ -62,6 +62,7 @@ interface ChatStageProps {
   onDismissMagpieBanner: () => void;
   extractEvidence: boolean;
   onToggleExtractEvidence: () => void;
+  onCancelRun: () => void;
 }
 
 const ACTION_OPTIONS: Array<{ id: WorkflowAction; label: string }> = [
@@ -133,6 +134,7 @@ export function ChatStage({
   onDismissMagpieBanner,
   extractEvidence,
   onToggleExtractEvidence,
+  onCancelRun,
 }: ChatStageProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [webDragOver, setWebDragOver] = useState(false);
@@ -346,11 +348,19 @@ export function ChatStage({
                                 ? "animate-pulse-soft bg-sunbeam"
                                 : turn.status === "failed"
                                   ? "bg-rust"
-                                  : "bg-moss"
+                                  : turn.status === "cancelled"
+                                    ? "bg-ink-3"
+                                    : "bg-moss"
                             }`}
                           />
                           <span className="font-medium text-ink">
-                            {turnRunning ? liveThinkingLabel(turn.events) : "已完成思考"}
+                            {turnRunning
+                              ? liveThinkingLabel(turn.events)
+                              : turn.status === "cancelled"
+                                ? "已取消"
+                                : turn.status === "failed"
+                                  ? "推演失败"
+                                  : "已完成思考"}
                           </span>
                           {!turnRunning && metrics && (
                             <span className="font-mono-meta text-[11.5px] text-ink-3">
@@ -721,19 +731,27 @@ export function ChatStage({
                 <Cpu className="h-3 w-3 shrink-0" />
                 <span className="truncate">{activeModelLabel}</span>
               </button>
-              <button
-                type="submit"
-                disabled={isRunning || !question.trim()}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover disabled:opacity-35"
-                title="发送（Cmd/Ctrl + Enter）"
-                aria-label="发送"
-              >
-                {isRunning ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
+              {isRunning ? (
+                <button
+                  type="button"
+                  onClick={onCancelRun}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover"
+                  title="停止当前任务"
+                  aria-label="停止当前任务"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!question.trim()}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-btn text-btn-fg transition hover:bg-btn-hover disabled:opacity-35"
+                  title="发送（Cmd/Ctrl + Enter）"
+                  aria-label="发送"
+                >
                   <ArrowUp className="h-4 w-4" />
-                )}
-              </button>
+                </button>
+              )}
             </div>
           </div>
 

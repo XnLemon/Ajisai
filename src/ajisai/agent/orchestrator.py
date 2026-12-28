@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -153,16 +154,22 @@ class ResearchAgentOrchestrator:
             draft_id=draft.draft_id if draft else None,
         )
 
-        async def call_tool(name: str, **kwargs: Any) -> ToolResult:
+        async def call_tool(
+            name: str,
+            *,
+            track_timing: bool = True,
+            **kwargs: Any,
+        ) -> ToolResult:
             metrics.total_tool_calls += 1
             await emit("tool_called", {"tool": name, "arguments": kwargs})
             result = await self._tools.invoke(name, tool_ctx, **kwargs)
-            if name in {"search_papers", "trace_paper_references", "get_paper_details"}:
-                metrics.search_io_ms += result.duration_ms
-            elif name == "download_and_ingest_paper":
-                metrics.pdf_ingest_ms += result.duration_ms
-            elif name == "recall_memory":
-                metrics.memory_ms += result.duration_ms
+            if track_timing:
+                if name in {"search_papers", "trace_paper_references", "get_paper_details"}:
+                    metrics.search_io_ms += result.duration_ms
+                elif name == "download_and_ingest_paper":
+                    metrics.pdf_ingest_ms += result.duration_ms
+                elif name == "recall_memory":
+                    metrics.memory_ms += result.duration_ms
             if result.ok:
                 metrics.successful_tool_calls += 1
                 await emit(
@@ -290,37 +297,59 @@ class ResearchAgentOrchestrator:
                 metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
 
                 candidate_meta = {p["paper_id"]: p for p in round_candidates if p.get("paper_id")}
-                for pid in candidates_to_ingest:
-                    if metrics.total_tool_calls >= self._settings.max_tool_calls_per_run:
-                        break
-                    ingest_res = await call_tool("download_and_ingest_paper", paper_id=pid)
-                    if ingest_res.ok:
-                        if pid not in ingested_paper_ids:
-                            ingested_paper_ids.append(pid)
-                            meta = candidate_meta.get(pid) or {}
-                            ingested_paper_meta.append(
+                remaining_calls = max(
+                    0, self._settings.max_tool_calls_per_run - metrics.total_tool_calls
+                )
+                ingest_batch = candidates_to_ingest[:remaining_calls]
+                if ingest_batch:
+                    ingest_sem = asyncio.Semaphore(3)
+                    t_ingest = time.perf_counter()
+
+                    async def _ingest_one(
+                        pid: str, sem: asyncio.Semaphore = ingest_sem
+                    ) -> tuple[str, ToolResult]:
+                        async with sem:
+                            res = await call_tool(
+                                "download_and_ingest_paper",
+                                track_timing=False,
+                                paper_id=pid,
+                            )
+                            return pid, res
+
+                    batch_results = await asyncio.gather(
+                        *(_ingest_one(pid) for pid in ingest_batch)
+                    )
+                    metrics.pdf_ingest_ms += int((time.perf_counter() - t_ingest) * 1000)
+
+                    for pid, ingest_res in batch_results:
+                        if ingest_res.ok:
+                            if pid not in ingested_paper_ids:
+                                ingested_paper_ids.append(pid)
+                                meta = candidate_meta.get(pid) or {}
+                                ingested_paper_meta.append(
+                                    {
+                                        "paper_id": pid,
+                                        "title": ingest_res.data.get("title")
+                                        or meta.get("title", ""),
+                                        "year": meta.get("year"),
+                                    }
+                                )
+                            if not ingest_res.data.get("already_ingested"):
+                                total_paper_anchors += int(ingest_res.data.get("anchor_count", 0))
+                            metrics.papers_ingested = len(ingested_paper_ids)
+                            metrics.memory_backend = str(
+                                ingest_res.data.get("memory_backend", metrics.memory_backend)
+                            )
+                            await emit(
+                                "paper_ingested",
                                 {
                                     "paper_id": pid,
-                                    "title": ingest_res.data.get("title") or meta.get("title", ""),
-                                    "year": meta.get("year"),
-                                }
+                                    "title": ingest_res.data.get("title"),
+                                    "mode": ingest_res.data.get("ingested_mode"),
+                                    "anchor_count": ingest_res.data.get("anchor_count", 0),
+                                    "memory_backend": ingest_res.data.get("memory_backend"),
+                                },
                             )
-                        if not ingest_res.data.get("already_ingested"):
-                            total_paper_anchors += int(ingest_res.data.get("anchor_count", 0))
-                        metrics.papers_ingested = len(ingested_paper_ids)
-                        metrics.memory_backend = str(
-                            ingest_res.data.get("memory_backend", metrics.memory_backend)
-                        )
-                        await emit(
-                            "paper_ingested",
-                            {
-                                "paper_id": pid,
-                                "title": ingest_res.data.get("title"),
-                                "mode": ingest_res.data.get("ingested_mode"),
-                                "anchor_count": ingest_res.data.get("anchor_count", 0),
-                                "memory_backend": ingest_res.data.get("memory_backend"),
-                            },
-                        )
 
                 # 3d. Recall external paper anchors using English + task queries and evaluate coverage
                 recall_query = _build_bilingual_recall_query(
@@ -492,11 +521,15 @@ class ResearchAgentOrchestrator:
                     logger.warning("Evidence extraction skipped due to error: %s", exc)
                 metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
 
-            # Step 5: Execute requested paper-assistance workflows (augment / compare / rewrite)
+            # Step 5: Execute requested paper-assistance workflows concurrently (augment / compare / rewrite)
             all_citations: list[ResolvedCitation] = []
+            augment_citations: list[ResolvedCitation] = []
+            compare_citations: list[ResolvedCitation] = []
+            rewrite_citations: list[ResolvedCitation] = []
+            workflow_coros: list[Any] = []
 
-            if "augment" in request.actions:
-                t_llm = time.perf_counter()
+            async def _run_augment() -> None:
+                nonlocal augment_citations
                 augment_out = await run_augment_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -509,17 +542,15 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
-                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.augment = augment_out
-                for sug in augment_out.suggestions:
-                    all_citations.extend(sug.citations)
+                augment_citations = [c for sug in augment_out.suggestions for c in sug.citations]
                 await emit(
                     "workflow_completed",
                     {"action": "augment", "suggestion_count": len(augment_out.suggestions)},
                 )
 
-            if "compare" in request.actions:
-                t_llm = time.perf_counter()
+            async def _run_compare() -> None:
+                nonlocal compare_citations
                 compare_out = await run_compare_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -533,17 +564,15 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
-                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.compare = compare_out
-                for row in compare_out.rows:
-                    all_citations.extend(row.citations)
+                compare_citations = [c for row in compare_out.rows for c in row.citations]
                 await emit(
                     "workflow_completed",
                     {"action": "compare", "row_count": len(compare_out.rows)},
                 )
 
-            if "rewrite" in request.actions:
-                t_llm = time.perf_counter()
+            async def _run_rewrite() -> None:
+                nonlocal rewrite_citations
                 rewrite_out = await run_rewrite_workflow(
                     llm=self._llm,
                     local_index=self._local_index,
@@ -556,14 +585,28 @@ class ResearchAgentOrchestrator:
                     recall_bundle=shared_bundle,
                     locale=effective_locale,
                 )
-                metrics.llm_ms += int((time.perf_counter() - t_llm) * 1000)
                 run_result.rewrite = rewrite_out
-                for edit in rewrite_out.edits:
-                    all_citations.extend(edit.citations)
+                rewrite_citations = [c for edit in rewrite_out.edits for c in edit.citations]
                 await emit(
                     "workflow_completed",
                     {"action": "rewrite", "edit_count": len(rewrite_out.edits)},
                 )
+
+            if "augment" in request.actions:
+                workflow_coros.append(_run_augment())
+            if "compare" in request.actions:
+                workflow_coros.append(_run_compare())
+            if "rewrite" in request.actions:
+                workflow_coros.append(_run_rewrite())
+
+            if workflow_coros:
+                t_synth = time.perf_counter()
+                await asyncio.gather(*workflow_coros)
+                metrics.llm_ms += int((time.perf_counter() - t_synth) * 1000)
+
+            all_citations.extend(augment_citations)
+            all_citations.extend(compare_citations)
+            all_citations.extend(rewrite_citations)
 
             # Step 6: Persist synthesized takeaways back into PowerContext Memory
             takeaway_parts = []
@@ -609,6 +652,22 @@ class ResearchAgentOrchestrator:
             run_result.completed_at = utc_now()
             await self._local_index.save_run(run_result)
             await emit("run_completed", {"metrics": metrics.model_dump(mode="json")})
+            return run_result
+
+        except asyncio.CancelledError:
+            logger.info("Ajisai research run %s cancelled by user", rid)
+            metrics.duration_ms = int((time.perf_counter() - started) * 1000)
+            metrics.tool_accuracy = (
+                round(metrics.successful_tool_calls / metrics.total_tool_calls, 4)
+                if metrics.total_tool_calls > 0
+                else 1.0
+            )
+            run_result.metrics = metrics
+            run_result.status = "cancelled"
+            run_result.error = "Cancelled by user"
+            run_result.completed_at = utc_now()
+            await self._local_index.save_run(run_result)
+            await emit("run_cancelled", {"reason": "cancelled_by_user"})
             return run_result
 
         except Exception as exc:

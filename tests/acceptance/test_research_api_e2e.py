@@ -493,3 +493,96 @@ async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> Non
             assert by_id["magpie"]["reachable"] is True
             assert by_id["magpie"]["model_count"] == 2
             assert by_id["ollama"]["reachable"] is False
+
+
+async def test_parallel_workflows_and_run_cancellation(tmp_path: Path) -> None:
+    import asyncio
+    import time
+
+    from ajisai.agent.orchestrator import ResearchAgentOrchestrator
+    from ajisai.models.agent import ResearchTaskRequest
+
+    class SlowParallelLLM(ScriptedLLMProvider):
+        async def structured_output(self, messages, schema, *, temperature=None):  # type: ignore[override]
+            if schema in (_AugmentLLMResult, _CompareLLMResult, _RewriteLLMResult):
+                await asyncio.sleep(0.15)
+            return await super().structured_output(messages, schema, temperature=temperature)
+
+    settings = Settings(data_dir=tmp_path / "ajisai_par", max_replan_rounds=0)
+    store = LocalIndexStore(settings.db_path)
+    await store.init()
+    fake_pc = FakePowerContextClient()
+    bridge = PowerContextBridge(settings, store, client=fake_pc)  # type: ignore[arg-type]
+    llm = SlowParallelLLM()
+    fake_search = FakeAcademicAggregator(settings)
+    svc = AjisaiService(
+        settings=settings,
+        llm=llm,  # type: ignore[arg-type]
+        local_index=store,
+        memory_bridge=bridge,
+        search_aggregator=fake_search,
+    )
+    proj = await svc.create_project("Parallel Test")
+    draft, _ = await svc.ingest_draft(proj.project_id, title="Draft", content="# D\n\n## Intro\nHi.\n")
+
+    # 1. Verify all 3 workflows run concurrently (< 0.42s instead of >= 0.45s sequential)
+    orch = ResearchAgentOrchestrator(
+        settings=settings,
+        llm=llm,  # type: ignore[arg-type]
+        local_index=store,
+        memory_bridge=bridge,
+        search_aggregator=fake_search,
+        tool_registry=svc.tool_registry,
+    )
+    t0 = time.perf_counter()
+    res = await orch.run(
+        proj,
+        ResearchTaskRequest(
+            task="Check intro",
+            actions=["augment", "compare", "rewrite"],
+            draft_id=draft.draft_id,
+            max_papers=1,
+            max_replan_rounds=0,
+        ),
+    )
+    elapsed = time.perf_counter() - t0
+    assert res.status == "completed"
+    assert res.augment is not None and res.compare is not None and res.rewrite is not None
+    assert elapsed < 0.42, f"Expected parallel workflows < 0.42s, got {elapsed:.3f}s"
+
+    # 2. Verify POST /v1/runs/{run_id}/cancel cancels an active run & is idempotent on completed runs
+    class HangingLLM(ScriptedLLMProvider):
+        async def structured_output(self, messages, schema, *, temperature=None):  # type: ignore[override]
+            await asyncio.sleep(30)
+            return await super().structured_output(messages, schema, temperature=temperature)
+
+    cancel_svc = AjisaiService(
+        settings=settings,
+        llm=HangingLLM(),  # type: ignore[arg-type]
+        local_index=store,
+        memory_bridge=bridge,
+        search_aggregator=fake_search,
+    )
+    app = create_app(service=cancel_svc)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        # Idempotent on already completed run
+        idem_resp = await client.post(f"/v1/runs/{res.run_id}/cancel")
+        assert idem_resp.status_code == 200
+        assert idem_resp.json()["status"] == "completed"
+
+        # Cancel an active background run
+        start_resp = await client.post(
+            f"/v1/projects/{proj.project_id}/runs",
+            json={"task": "Slow hanging task", "actions": ["rewrite"], "max_replan_rounds": 0},
+        )
+        assert start_resp.status_code == 200
+        run_id = start_resp.json()["run_id"]
+        await asyncio.sleep(0.05)
+
+        cancel_resp = await client.post(f"/v1/runs/{run_id}/cancel")
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["status"] == "cancelled"
+
+        events = await store.list_trace_events(run_id)
+        assert any(e.event_type == "run_cancelled" for e in events)

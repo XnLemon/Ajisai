@@ -26,6 +26,7 @@ const TRACE_EVENT_TYPES: TraceEventType[] = [
   "workflow_completed",
   "run_completed",
   "run_failed",
+  "run_cancelled",
 ];
 
 function normalizeBaseUrl(url: string): string {
@@ -139,6 +140,13 @@ export class AjisaiApiClient {
       `${this.baseUrl}/v1/runs/${encodeURIComponent(runId)}/trace`,
     );
     return data.events;
+  }
+
+  async cancelRun(runId: string): Promise<ResearchRunResult> {
+    return requestJson<ResearchRunResult>(
+      `${this.baseUrl}/v1/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: "POST" },
+    );
   }
 
   async startRun(
@@ -312,7 +320,11 @@ export function subscribeRunEvents(
     try {
       const evt = JSON.parse(raw.data) as TraceEvent;
       onEvent(evt);
-      if (evt.event_type === "run_completed" || evt.event_type === "run_failed") {
+      if (
+        evt.event_type === "run_completed" ||
+        evt.event_type === "run_failed" ||
+        evt.event_type === "run_cancelled"
+      ) {
         closed = true;
         source.close();
       }

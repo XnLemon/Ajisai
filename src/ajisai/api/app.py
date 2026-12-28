@@ -322,6 +322,13 @@ def create_app(
         events = await svc.local_index.list_trace_events(run_id, after_seq=0)
         return {"events": [e.model_dump(mode="json") for e in events]}
 
+    @app.post("/v1/runs/{run_id}/cancel")
+    async def cancel_run(run_id: str) -> dict[str, Any]:
+        run = await svc.cancel_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return run.model_dump(mode="json")
+
     @app.get("/v1/runs/{run_id}/events")
     async def stream_run_events(
         run_id: str,
@@ -343,11 +350,11 @@ def create_app(
                         "event": evt.event_type,
                         "data": json.dumps(evt.model_dump(mode="json"), ensure_ascii=False),
                     }
-                    if evt.event_type in {"run_completed", "run_failed"}:
+                    if evt.event_type in {"run_completed", "run_failed", "run_cancelled"}:
                         return
 
                 current_run = await svc.local_index.get_run(run_id)
-                if current_run and current_run.status in {"completed", "failed"}:
+                if current_run and current_run.status in {"completed", "failed", "cancelled"}:
                     return
 
                 while True:
@@ -362,11 +369,11 @@ def create_app(
                         "event": evt.event_type,
                         "data": json.dumps(evt.model_dump(mode="json"), ensure_ascii=False),
                     }
-                    if evt.event_type in {"run_completed", "run_failed"}:
+                    if evt.event_type in {"run_completed", "run_failed", "run_cancelled"}:
                         break
             finally:
                 svc.unsubscribe_run_events(run_id, queue)
 
-        return EventSourceResponse(event_generator())
+        return EventSourceResponse(event_generator(), ping=15)
 
     return app
