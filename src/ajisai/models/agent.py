@@ -98,7 +98,7 @@ class ResearchTaskRequest(BaseModel):
     )
     engine: Literal["legacy", "harness"] | None = Field(
         default=None,
-        description="Execution engine override (`legacy` or `harness`). Defaults to server setting.",
+        description="Deprecated compatibility field; the unified native Agent Harness is always used.",
     )
     find_evidence_mode: Literal["disabled", "rank", "verify"] | None = Field(
         default=None,
@@ -324,7 +324,7 @@ class ResearchRunResult(BaseModel):
     citations: list[ResolvedCitation] = Field(default_factory=list)
     metrics: RunMetrics = Field(default_factory=RunMetrics)
     research_state: ResearchState | None = None
-    engine_used: Literal["legacy", "harness"] = "legacy"
+    engine_used: Literal["legacy", "harness"] = "harness"
     stop_reason: str = ""
     error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)

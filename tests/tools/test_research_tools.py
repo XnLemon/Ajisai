@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 from typing import TypeVar
 
-import pytest
 from pydantic import BaseModel
 
 from ajisai.agent.evidence import AnchorRerank, QueryProposal
@@ -128,7 +127,11 @@ async def test_search_read_and_find_evidence_enforce_scope_and_queries(tmp_path:
     assert ev_res.ok
     assert ev_res.data["mode_executed"] == "rank"
     assert ev_res.data["downgraded_reason"] == "verify_mode_disallowed_by_policy"
-    assert ev_res.data["queries_used"] == ["Table 1 F1 Dev", "hyperparameters analysis"]
+    assert ev_res.data["queries_used"] == [
+        "What F1 score is reported?",
+        "Table 1 F1 Dev",
+        "hyperparameters analysis",
+    ]
     assert llm.query_proposal_calls == 0
 
     # 4. Discovery tools blocked when allow_discovery=False
@@ -239,4 +242,3 @@ async def test_delivery_tools_reject_cross_paper_and_duplicate_rewrites(tmp_path
     )
     assert not missing_exc.ok
     assert "does not exist verbatim" in (missing_exc.error or "")
-    pytest.approx(1.0)

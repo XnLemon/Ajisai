@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,17 +11,7 @@ from ajisai.models.domain import ResolvedCitation
 from ajisai.providers.base import ChatResponse
 from ajisai.tools.delivery_tools import validate_and_resolve_citations
 from ajisai.tools.registry import ToolContext
-
-_INLINE_CITE_RE = re.compile(r"\[cite:([^\]]+)\]")
-
-
-def _replace_inline(text: str, by_id: dict[str, ResolvedCitation]) -> str:
-    def _sub(match: re.Match[str]) -> str:
-        sid = match.group(1).strip()
-        cit = by_id.get(sid)
-        return cit.formatted if cit else f"[UNVERIFIED: {sid}]"
-
-    return _INLINE_CITE_RE.sub(_sub, text)
+from ajisai.workflows.rendering import replace_inline_citations
 
 
 @dataclass
@@ -66,7 +55,7 @@ class DeliveryValidator:
             )
 
         # 3. Mandatory fact extraction check when explicitly requested
-        if request.extract_evidence is True and not tool_ctx.runtime_artifacts.get("extracted_evidence"):
+        if request.extract_evidence is True and not tool_ctx.artifacts.extracted_evidence:
             return self._reject(
                 session,
                 "Mandatory step missing: call `extract_evidence_facts` on the relevant seen `source_id` anchors before delivering.",
@@ -86,7 +75,9 @@ class DeliveryValidator:
                     f"Missing required structured deliverable(s): {', '.join(missing)}. "
                     f"Call {tools_needed} to validate and stage them before finishing.",
                 )
-            all_citations = self._collect_staged_citations(tool_ctx.staged_deliverables, request.actions)
+            all_citations = self.collect_staged_citations(
+                tool_ctx.staged_deliverables, request.actions
+            )
             return DeliveryOutcome(
                 committed=True,
                 answer=reply.content.strip() or None,
@@ -106,8 +97,11 @@ class DeliveryValidator:
         except ValueError as exc:
             return self._reject(session, str(exc))
 
-        rendered = _replace_inline(raw_answer, by_id)
-        return DeliveryOutcome(committed=True, answer=rendered, citations=resolved)
+        return DeliveryOutcome(
+            committed=True,
+            answer=replace_inline_citations(raw_answer, by_id),
+            citations=resolved,
+        )
 
     def _reject(self, session: AgentSession, feedback: str) -> DeliveryOutcome:
         if session.delivery_retries >= self._max_retries:
@@ -120,7 +114,7 @@ class DeliveryValidator:
         return DeliveryOutcome(committed=False, feedback=feedback)
 
     @staticmethod
-    def _collect_staged_citations(
+    def collect_staged_citations(
         staged: dict[str, Any], actions: list[str]
     ) -> list[ResolvedCitation]:
         citations: list[ResolvedCitation] = []

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import re
-from functools import partial
 from typing import Any
 
-from ajisai.locales import DEFAULT_LOCALE, Locale, translate
+from ajisai.locales import Locale
 from ajisai.models.agent import (
     AugmentOutput,
     AugmentSuggestion,
@@ -18,28 +17,15 @@ from ajisai.models.agent import (
 from ajisai.models.domain import ResolvedCitation
 from ajisai.prompts.tools import TOOL_DESCRIPTIONS
 from ajisai.tools.registry import ControlledTool, ToolContext
+from ajisai.workflows.rendering import (
+    extract_inline_citation_ids,
+    render_augment_markdown,
+    render_compare_markdown,
+    render_rewrite_markdown,
+    replace_inline_citations,
+)
 
-_INLINE_CITE_RE = re.compile(r"\[cite:([^\]]+)\]")
 _WS_RE = re.compile(r"\s+")
-
-
-def _extract_inline_ids(*texts: str) -> list[str]:
-    found: list[str] = []
-    for txt in texts:
-        for match in _INLINE_CITE_RE.finditer(txt):
-            sid = match.group(1).strip()
-            if sid:
-                found.append(sid)
-    return found
-
-
-def _replace_inline(text: str, by_id: dict[str, ResolvedCitation]) -> str:
-    def _sub(match: re.Match[str]) -> str:
-        sid = match.group(1).strip()
-        cit = by_id.get(sid)
-        return cit.formatted if cit else f"[UNVERIFIED: {sid}]"
-
-    return _INLINE_CITE_RE.sub(_sub, text)
 
 
 def _norm_ws(text: str) -> str:
@@ -51,9 +37,14 @@ async def validate_and_resolve_citations(
     explicit_ids: list[str],
     *texts: str,
     expected_doc_id: str | None = None,
+    enforce_visibility: bool = True,
 ) -> tuple[list[ResolvedCitation], dict[str, ResolvedCitation]]:
     """Verify every cited source_id exists in project, is authorized, was seen, and matches doc_id."""
-    all_ids = list(dict.fromkeys([*(s.strip() for s in explicit_ids if s.strip()), *_extract_inline_ids(*texts)]))
+    all_ids = list(
+        dict.fromkeys(
+            [*(s.strip() for s in explicit_ids if s.strip()), *extract_inline_citation_ids(*texts)]
+        )
+    )
     if not all_ids:
         return [], {}
 
@@ -73,7 +64,7 @@ async def validate_and_resolve_citations(
                 f"out-of-scope citation `{sid}` (paper `{anchor.doc_id}` is not authorized)"
             )
             continue
-        if ctx.visible_source_ids and sid not in ctx.visible_source_ids:
+        if enforce_visibility and sid not in ctx.visible_source_ids:
             errors.append(f"unseen citation `{sid}` (read or retrieve this passage first)")
             continue
         if expected_doc_id and anchor.doc_id != expected_doc_id:
@@ -88,7 +79,7 @@ async def validate_and_resolve_citations(
 
 
 def _active_locale(ctx: ToolContext) -> Locale:
-    return ctx.runtime_artifacts.get("locale") or DEFAULT_LOCALE
+    return ctx.artifacts.locale
 
 
 class SubmitAugmentTool(ControlledTool):
@@ -127,38 +118,31 @@ class SubmitAugmentTool(ControlledTool):
         if not isinstance(raw_suggestions, list) or not raw_suggestions:
             raise ValueError("`suggestions` must contain at least one item.")
 
-        text = partial(translate, locale=_active_locale(ctx))
-        resolved_suggestions: list[AugmentSuggestion] = []
-        md_lines = [f"# {text('report.augment')}", "", summary, ""]
+        _, sum_by_id = await validate_and_resolve_citations(ctx, [], summary)
+        rendered_summary = replace_inline_citations(summary, sum_by_id)
 
-        for idx, raw in enumerate(raw_suggestions, start=1):
+        resolved_suggestions: list[AugmentSuggestion] = []
+        for raw in raw_suggestions:
             sug = AugmentSuggestion.model_validate(raw)
             citations, by_id = await validate_and_resolve_citations(
                 ctx, sug.citation_ids, sug.gap_description, sug.suggested_addition
             )
             item = sug.model_copy(
                 update={
-                    "suggested_addition": _replace_inline(sug.suggested_addition, by_id),
+                    "gap_description": replace_inline_citations(sug.gap_description, by_id),
+                    "suggested_addition": replace_inline_citations(sug.suggested_addition, by_id),
                     "citation_ids": [c.source_id for c in citations],
                     "citations": citations,
                 }
             )
             resolved_suggestions.append(item)
-            cite_str = " ".join(c.formatted for c in citations) or text("report.no_citation")
-            md_lines.extend(
-                [
-                    f"## {idx}. {item.target_section}",
-                    f"- **{text('report.gap')}** {item.gap_description}",
-                    f"- **{text('report.addition')}** {item.suggested_addition}",
-                    f"- **{text('report.sources')}** {cite_str}",
-                    "",
-                ]
-            )
 
         out = AugmentOutput(
-            summary=summary,
+            summary=rendered_summary,
             suggestions=resolved_suggestions,
-            markdown="\n".join(md_lines).strip(),
+            markdown=render_augment_markdown(
+                rendered_summary, resolved_suggestions, locale=_active_locale(ctx)
+            ),
         )
         ctx.staged_deliverables["augment"] = out
         return {
@@ -169,7 +153,7 @@ class SubmitAugmentTool(ControlledTool):
 
 
 class SubmitCompareTool(ControlledTool):
-    """Validate and stage CompareOutput rows with strict per-doc citation matching."""
+    """Validate and stage CompareOutput rows with strict per-doc and draft citation matching."""
 
     name = "submit_compare"
     description = TOOL_DESCRIPTIONS[name]
@@ -212,33 +196,44 @@ class SubmitCompareTool(ControlledTool):
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         summary = str(kwargs.get("summary") or "").strip()
         raw_rows = kwargs.get("rows") or []
-        key_diffs = [str(d).strip() for d in (kwargs.get("key_differences_vs_draft") or []) if str(d).strip()]
+        raw_diffs = [
+            str(d).strip() for d in (kwargs.get("key_differences_vs_draft") or []) if str(d).strip()
+        ]
         if not summary:
             raise ValueError("`summary` must be non-empty.")
         if not isinstance(raw_rows, list) or not raw_rows:
             raise ValueError("`rows` must contain at least one comparison row.")
 
-        text = partial(translate, locale=_active_locale(ctx))
-        resolved_rows: list[PaperComparisonRow] = []
-        md_lines = [
-            f"# {text('report.compare')}",
-            "",
-            summary,
-            "",
-            text("report.columns"),
-            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-        ]
+        _, sum_by_id = await validate_and_resolve_citations(ctx, [], summary, *raw_diffs)
+        rendered_summary = replace_inline_citations(summary, sum_by_id)
+        key_diffs = [replace_inline_citations(d, sum_by_id) for d in raw_diffs]
 
+        seen_draft_row = False
+        resolved_rows: list[PaperComparisonRow] = []
         for raw in raw_rows:
             row = PaperComparisonRow.model_validate(raw)
-            if (
-                not row.is_user_draft
-                and ctx.allowed_paper_ids is not None
-                and row.doc_id not in ctx.allowed_paper_ids
-            ):
-                raise ValueError(
-                    f"Comparison row doc_id `{row.doc_id}` is outside authorized paper scope."
-                )
+            if row.is_user_draft:
+                if seen_draft_row:
+                    raise ValueError("Only one row may set `is_user_draft=true`.")
+                if ctx.draft_id is None or row.doc_id != ctx.draft_id:
+                    raise ValueError(
+                        f"Draft row doc_id `{row.doc_id}` does not match active project draft `{ctx.draft_id}`."
+                    )
+                seen_draft_row = True
+                expected_doc_id = ctx.draft_id
+            else:
+                if ctx.allowed_paper_ids is not None and row.doc_id not in ctx.allowed_paper_ids:
+                    raise ValueError(
+                        f"Comparison row doc_id `{row.doc_id}` is outside authorized paper scope."
+                    )
+                if ctx.allowed_paper_ids is None:
+                    paper = await ctx.local_index.get_paper(ctx.project_id, row.doc_id)
+                    if paper is None:
+                        raise ValueError(
+                            f"Comparison row doc_id `{row.doc_id}` was not found in this project."
+                        )
+                expected_doc_id = row.doc_id
+
             citations, by_id = await validate_and_resolve_citations(
                 ctx,
                 row.citation_ids,
@@ -247,48 +242,28 @@ class SubmitCompareTool(ControlledTool):
                 row.metrics_and_results,
                 row.innovations,
                 row.limitations,
-                expected_doc_id=row.doc_id if not row.is_user_draft else None,
+                expected_doc_id=expected_doc_id,
             )
             clean_row = row.model_copy(
                 update={
-                    "research_problem": _replace_inline(row.research_problem, by_id),
-                    "method": _replace_inline(row.method, by_id),
-                    "metrics_and_results": _replace_inline(row.metrics_and_results, by_id),
-                    "innovations": _replace_inline(row.innovations, by_id),
-                    "limitations": _replace_inline(row.limitations, by_id),
+                    "research_problem": replace_inline_citations(row.research_problem, by_id),
+                    "method": replace_inline_citations(row.method, by_id),
+                    "metrics_and_results": replace_inline_citations(row.metrics_and_results, by_id),
+                    "innovations": replace_inline_citations(row.innovations, by_id),
+                    "limitations": replace_inline_citations(row.limitations, by_id),
                     "citation_ids": [c.source_id for c in citations],
                     "citations": citations,
                 }
             )
             resolved_rows.append(clean_row)
-            tag = (
-                f"**[{text('report.draft')}] {clean_row.title}**"
-                if clean_row.is_user_draft
-                else clean_row.title
-            )
-            cite_cell = "; ".join(c.formatted for c in citations) or "-"
-            cells = [
-                tag,
-                clean_row.research_problem,
-                clean_row.method,
-                clean_row.metrics_and_results,
-                clean_row.innovations,
-                clean_row.limitations,
-                cite_cell,
-            ]
-            safe_cells = [c.replace("|", "\\|").replace("\n", " ") for c in cells]
-            md_lines.append("| " + " | ".join(safe_cells) + " |")
-
-        if key_diffs:
-            md_lines.extend(["", f"## {text('report.differences')}"])
-            for diff in key_diffs:
-                md_lines.append(f"- {diff}")
 
         out = CompareOutput(
-            summary=summary,
+            summary=rendered_summary,
             rows=resolved_rows,
             key_differences_vs_draft=key_diffs,
-            markdown="\n".join(md_lines).strip(),
+            markdown=render_compare_markdown(
+                rendered_summary, resolved_rows, key_diffs, locale=_active_locale(ctx)
+            ),
         )
         ctx.staged_deliverables["compare"] = out
         return {
@@ -299,7 +274,7 @@ class SubmitCompareTool(ControlledTool):
 
 
 class SubmitRewriteTool(ControlledTool):
-    """Validate and stage RewriteOutput edits, verifying draft excerpts exist and deduplicating."""
+    """Validate and stage RewriteOutput edits, verifying draft ownership, excerpts, and dedup."""
 
     name = "submit_rewrite"
     description = TOOL_DESCRIPTIONS[name]
@@ -339,25 +314,34 @@ class SubmitRewriteTool(ControlledTool):
         if not isinstance(raw_edits, list):
             raise ValueError("`edits` must be a list.")
 
-        text = partial(translate, locale=_active_locale(ctx))
-        draft = await ctx.local_index.get_draft(ctx.draft_id) if ctx.draft_id else None
-        if draft is None:
+        _, sum_by_id = await validate_and_resolve_citations(ctx, [], summary)
+        rendered_summary = replace_inline_citations(summary, sum_by_id)
+
+        draft = (
+            await ctx.local_index.get_draft(ctx.draft_id, project_id=ctx.project_id)
+            if ctx.draft_id
+            else None
+        )
+        if draft is None and ctx.draft_id is None:
             drafts = await ctx.local_index.list_drafts(ctx.project_id)
             draft = drafts[0] if drafts else None
+        if raw_edits and draft is None:
+            raise ValueError("No draft found in this project; cannot stage rewrite edits.")
         draft_norm = _norm_ws(draft.raw_text) if draft is not None else ""
 
         seen_excerpts: set[str] = set()
         resolved_edits: list[RewriteEdit] = []
-        md_lines = [f"# {text('report.rewrite')}", "", summary, ""]
-
         for idx, raw in enumerate(raw_edits, start=1):
             edit = RewriteEdit.model_validate(raw)
             norm_exc = _norm_ws(edit.original_excerpt)
             if not norm_exc:
                 raise ValueError(f"Edit #{idx} has empty `original_excerpt`.")
             if norm_exc in seen_excerpts:
-                raise ValueError(f"Duplicate rewrite edit targeting the same excerpt: `{edit.original_excerpt[:80]}`")
-            if draft is not None and norm_exc not in draft_norm:
+                raise ValueError(
+                    f"Duplicate rewrite edit targeting the same excerpt: `{edit.original_excerpt[:80]}`"
+                )
+            assert draft is not None
+            if norm_exc not in draft_norm:
                 raise ValueError(
                     f"Edit #{idx} `original_excerpt` does not exist verbatim in draft `{draft.draft_id}`: "
                     f"`{edit.original_excerpt[:80]}`"
@@ -369,31 +353,20 @@ class SubmitRewriteTool(ControlledTool):
             )
             clean_edit = edit.model_copy(
                 update={
-                    "rewritten_text": _replace_inline(edit.rewritten_text, by_id),
-                    "rationale": _replace_inline(edit.rationale, by_id),
+                    "rewritten_text": replace_inline_citations(edit.rewritten_text, by_id),
+                    "rationale": replace_inline_citations(edit.rationale, by_id),
                     "citation_ids": [c.source_id for c in citations],
                     "citations": citations,
                 }
             )
             resolved_edits.append(clean_edit)
-            cite_str = " ".join(c.formatted for c in citations) or text("report.no_external")
-            md_lines.extend(
-                [
-                    f"## {idx}. {clean_edit.target_section}",
-                    f"**{text('report.original')}**\n> {clean_edit.original_excerpt}",
-                    "",
-                    f"**{text('report.suggestion')}**\n{clean_edit.rewritten_text}",
-                    "",
-                    f"- **{text('report.reason')}** {clean_edit.rationale}",
-                    f"- **{text('report.sources')}** {cite_str}",
-                    "",
-                ]
-            )
 
         out = RewriteOutput(
-            summary=summary,
+            summary=rendered_summary,
             edits=resolved_edits,
-            markdown="\n".join(md_lines).strip(),
+            markdown=render_rewrite_markdown(
+                rendered_summary, resolved_edits, locale=_active_locale(ctx)
+            ),
         )
         ctx.staged_deliverables["rewrite"] = out
         return {

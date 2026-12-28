@@ -6,7 +6,6 @@ import tempfile
 from pathlib import Path
 from statistics import mean
 
-from ajisai.agent.orchestrator import _build_bilingual_recall_query
 from ajisai.ingestion.parser import build_source_anchors, parse_text
 from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.selection import comparison_evidence, select_evidence
@@ -26,7 +25,7 @@ async def candidate_pool(
         limit=16,
         query_weights=[1.35, *([1.0] * len(queries[:3]))],
     )
-    query = _build_bilingual_recall_query(task, None, queries)
+    query = " ".join(part.strip() for part in (task, *queries) if part and part.strip())
     for doc in docs:
         ranked.extend(
             await store.search_anchors_fts(project_id, query, kind="paper", doc_ids=[doc], limit=3)

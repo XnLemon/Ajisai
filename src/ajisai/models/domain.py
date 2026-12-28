@@ -106,6 +106,7 @@ class ResolvedCitation(BaseModel):
     """A deterministically verified citation resolved from local anchor storage."""
 
     source_id: str
+    kind: Literal["paper", "draft"] = "paper"
     doc_id: str
     doc_title: str
     section_path: str

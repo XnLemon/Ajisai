@@ -76,10 +76,15 @@ async def _run_one_case(
     sem: asyncio.Semaphore,
     tmp_root: Path,
 ) -> dict[str, Any]:
-    cache_file = CACHE_DIR / f"{suite}_{idx:02d}_{arm}.json"
+    model_slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(llm.model_name))
+    cache_file = CACHE_DIR / f"{suite}_{idx:02d}_{arm}_{model_slug}_v2.json"
     if cache_file.exists():
         saved = json.loads(cache_file.read_text(encoding="utf-8"))
-        if saved.get("case_id") == case.case_id and saved.get("arm") == arm:
+        if (
+            saved.get("case_id") == case.case_id
+            and saved.get("arm") == arm
+            and saved.get("model_name") == llm.model_name
+        ):
             return saved
 
     answerable = bool(getattr(case, "answerable", True))
@@ -217,6 +222,7 @@ async def _run_one_case(
         "answerable": answerable,
         "predicted_unanswerable": pred_unans,
         "arm": arm,
+        "model_name": llm.model_name,
         "status": run.status,
         "completed": run.status == "completed" and bool(answer_body),
         "stop_reason": run.stop_reason,

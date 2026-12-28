@@ -54,6 +54,87 @@ class OfflineEvalLLM:
         temperature: float | None = None,
         json_mode: bool = False,
     ) -> ChatResponse:
+        # Native Agent Harness path (used by ScholarQA-CS `ajisai_agent` arm)
+        if tools:
+            import json as _json
+
+            from ajisai.providers.base import ToolCall
+
+            tool_msgs = [m for m in messages if m.role == "tool"]
+            seen_tools = [m.name for m in tool_msgs]
+            if "search_papers" not in seen_tools:
+                return ChatResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="sqa_1",
+                            name="search_papers",
+                            arguments={"query": "PaperQA scientific literature agent"},
+                        )
+                    ],
+                    model=self.model_name,
+                    finish_reason="tool_calls",
+                )
+            if "download_and_ingest_paper" not in seen_tools:
+                return ChatResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="sqa_2",
+                            name="download_and_ingest_paper",
+                            arguments={"paper_id": "arxiv:2312.07559"},
+                        )
+                    ],
+                    model=self.model_name,
+                    finish_reason="tool_calls",
+                )
+            if "recall_memory" not in seen_tools:
+                return ChatResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="sqa_3",
+                            name="recall_memory",
+                            arguments={"query": "PaperQA LitQA", "kind": "paper"},
+                        )
+                    ],
+                    model=self.model_name,
+                    finish_reason="tool_calls",
+                )
+            if "submit_compare" not in seen_tools:
+                rec_msg = next(m for m in tool_msgs if m.name == "recall_memory")
+                anchors = _json.loads(rec_msg.content).get("anchors") or []
+                sid = anchors[0]["source_id"] if anchors else ""
+                return ChatResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="sqa_4",
+                            name="submit_compare",
+                            arguments={
+                                "summary": "Compared PaperQA with baseline RAG.",
+                                "rows": [
+                                    {
+                                        "doc_id": "arxiv:2312.07559",
+                                        "title": "PaperQA: Retrieval-Augmented Generative Agent for Scientific Research",
+                                        "is_user_draft": False,
+                                        "research_problem": "Scientific literature QA",
+                                        "method": "Full-text retrieval and passage scoring agent",
+                                        "metrics_and_results": "Matches expert researchers on LitQA",
+                                        "innovations": "Evidence-scored synthesis",
+                                        "limitations": "No cross-session scoped memory",
+                                        "citation_ids": [sid] if sid else [],
+                                    }
+                                ],
+                                "key_differences_vs_draft": [],
+                            },
+                        )
+                    ],
+                    model=self.model_name,
+                    finish_reason="tool_calls",
+                )
+            return ChatResponse(
+                content="Comparison staged successfully.",
+                model=self.model_name,
+                finish_reason="stop",
+            )
+
         # Naive RAG free-form answer with an unverified prose citation
         return ChatResponse(
             content=(

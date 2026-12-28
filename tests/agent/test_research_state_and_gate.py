@@ -18,23 +18,11 @@ from ajisai.agent.evidence import (
     audit_replan_acceptance,
     retrieve_and_extract_evidence,
 )
-from ajisai.agent.orchestrator import ResearchAgentOrchestrator
 from ajisai.agent.state import ResearchState
-from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_markdown
 from ajisai.memory.local_index import LocalIndexStore
-from ajisai.memory.powercontext_bridge import PowerContextBridge
-from ajisai.models.agent import (
-    EvaluationResult,
-    ResearchPlan,
-    ResearchTaskRequest,
-    SubTask,
-)
-from ajisai.models.domain import PaperRecord, Project
+from ajisai.models.domain import Project
 from ajisai.providers.base import ChatMessage, ChatResponse, ToolDefinition
-from ajisai.tools.academic_clients import AcademicSearchAggregator
-from ajisai.workflows.paper_workflows import _AugmentLLMResult
-from tests.fakes import FakePowerContextClient
 
 T = TypeVar("T", bound=BaseModel)
 _SID_RE = re.compile(r"ajisai:(?:paper|draft):[a-zA-Z0-9_]+:p\d+:c\d{4}:[a-f0-9]{8}")
@@ -259,110 +247,6 @@ async def test_audit_replan_normalizes_contradictions_and_skips_identical_sets(
     decision = await audit_replan_acceptance(llm, "query", anchors[:2], list(reversed(anchors[:2])))
     assert decision.accept is False
     assert llm.gate_calls == 0
-
-
-async def test_orchestrator_tracks_research_state_and_stops_on_zero_marginal_gain(
-    tmp_path: Path,
-) -> None:
-    settings = Settings(
-        data_dir=tmp_path / "data",
-        db_path=tmp_path / "data" / "ajisai.db",
-        llm_provider="local",
-        max_replan_rounds=3,
-    )
-    store = LocalIndexStore(settings.db_path)
-    await store.init()
-    proj = Project(project_id="proj_st", title="State Test", scope_id="scope_st")
-    await store.create_project(proj)
-
-    parsed = parse_markdown("# Seed Paper\n\n## Method\nCore method details.")
-    seed_paper = PaperRecord(
-        paper_id="arxiv:2500.0001", title="Seed Paper", year=2025, ingested=True
-    )
-    await store.upsert_paper(proj.project_id, seed_paper)
-    anchors = build_source_anchors(
-        parsed,
-        project_id=proj.project_id,
-        scope_id=proj.scope_id,
-        kind="paper",
-        doc_id=seed_paper.paper_id,
-    )
-    await store.upsert_anchors(anchors)
-    await store.mark_paper_ingested(proj.project_id, seed_paper.paper_id, anchor_count=len(anchors))
-
-    class _NoGainSearch(AcademicSearchAggregator):
-        async def search(
-            self, query: str, *, max_results: int = 8, providers: list[str] | None = None
-        ):
-            return [seed_paper], []
-
-    class _AlwaysGapLLM:
-        model_name = "gap-llm"
-        eval_calls = 0
-
-        async def chat(self, messages, *, tools=None, temperature=None, json_mode=False):
-            return ChatResponse(content="ok", model=self.model_name)
-
-        async def structured_output(self, messages, schema: type[T], *, temperature=None) -> T:
-            if schema is ResearchPlan:
-                return schema.model_validate(
-                    {
-                        "objective": "Investigate method details",
-                        "subtasks": [
-                            SubTask(
-                                subtask_id="a1", goal="Method overview", queries=["method"]
-                            ).model_dump()
-                        ],
-                        "search_queries": ["method overview"],
-                    }
-                )
-            if schema is EvaluationResult:
-                self.eval_calls += 1
-                return schema.model_validate(
-                    {
-                        "sufficient": False,
-                        "status": "coverage_gap",
-                        "recommended_action": "expand_search",
-                        "coverage_score": 0.4,
-                        "missing_aspects": ["Need latency numbers"],
-                        "rewritten_queries": [f"latency benchmark round {self.eval_calls}"],
-                        "reasoning": "Still missing latency.",
-                    }
-                )
-            if schema is _AugmentLLMResult:
-                return schema.model_validate({"summary": "Done.", "suggestions": []})
-            raise AssertionError(f"Unexpected schema: {schema}")
-
-    llm = _AlwaysGapLLM()
-    bridge = PowerContextBridge(
-        settings=settings,
-        local_index=store,
-        client=FakePowerContextClient(),
-    )
-    orch = ResearchAgentOrchestrator(
-        settings=settings,
-        llm=llm,
-        local_index=store,
-        memory_bridge=bridge,
-        search_aggregator=_NoGainSearch(settings),
-    )
-    result = await orch.run(
-        proj,
-        ResearchTaskRequest(
-            task="Investigate method details",
-            actions=["augment"],
-            max_papers=3,
-            max_replan_rounds=3,
-        ),
-    )
-    assert result.status == "completed"
-    assert result.research_state is not None
-    state = result.research_state
-    assert len(state.aspects) == 1
-    assert state.stop_reason == "no_marginal_gain"
-    assert len(state.round_metrics) == 2
-    assert llm.eval_calls == 2
-    assert state.executed_queries
 
 
 def test_research_state_transitions_are_deterministic() -> None:

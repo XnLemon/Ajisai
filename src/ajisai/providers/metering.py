@@ -129,22 +129,39 @@ class MeteredLLMProvider:
         parent = _CURRENT_PARENT_CALL_ID.get()
         self._logical_calls += 1
         started = time.perf_counter()
-        resp = await self._delegate.chat(
-            messages,
-            tools=tools,
-            temperature=temperature,
-            json_mode=json_mode,
-        )
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        self._total_duration_ms += elapsed_ms
-        self._record_chat_response(
-            resp,
-            elapsed_ms=elapsed_ms,
-            operation="chat",
-            call_group=group,
-            parent_call_id=parent,
-        )
-        return resp
+        resp: ChatResponse | None = None
+        try:
+            resp = await self._delegate.chat(
+                messages,
+                tools=tools,
+                temperature=temperature,
+                json_mode=json_mode,
+            )
+            return resp
+        finally:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            self._total_duration_ms += elapsed_ms
+            if resp is not None:
+                self._record_chat_response(
+                    resp,
+                    elapsed_ms=elapsed_ms,
+                    operation="chat",
+                    call_group=group,
+                    parent_call_id=parent,
+                )
+            else:
+                self.records.append(
+                    LLMCallRecord(
+                        call_id=f"llm_{uuid.uuid4().hex[:10]}",
+                        parent_call_id=parent,
+                        call_group=group,
+                        operation="chat:error",
+                        model=self.model_name,
+                        raw_requests=1,
+                        usage_known=False,
+                        duration_ms=elapsed_ms,
+                    )
+                )
 
     async def structured_output(
         self,
@@ -157,45 +174,79 @@ class MeteredLLMProvider:
         parent = _CURRENT_PARENT_CALL_ID.get()
         self._logical_calls += 1
         started = time.perf_counter()
-        # Capture per-request chat records when wrapping a provider that routes through self.chat.
         before_len = len(self.records)
         if isinstance(self._delegate, MeteredLLMProvider):
-            result = await self._delegate.structured_output(
-                messages, schema, temperature=temperature
-            )
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            self._total_duration_ms += elapsed_ms
-            return result
+            inner_before = len(self._delegate.records)
+            try:
+                return await self._delegate.structured_output(
+                    messages, schema, temperature=temperature
+                )
+            finally:
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                self._total_duration_ms += elapsed_ms
+                new_inner = self._delegate.records[inner_before:]
+                if new_inner:
+                    self.records.extend(new_inner)
+                else:
+                    self.records.append(
+                        LLMCallRecord(
+                            call_id=f"llm_{uuid.uuid4().hex[:10]}",
+                            parent_call_id=parent,
+                            call_group=group,
+                            operation=f"structured_output:{schema.__name__}",
+                            model=self.model_name,
+                            raw_requests=1,
+                            usage_known=False,
+                            duration_ms=elapsed_ms,
+                        )
+                    )
         from ajisai.providers.openai_provider import OpenAILLMProvider
 
         if isinstance(self._delegate, OpenAILLMProvider):
-            # Route inner retries through self.chat so every HTTP request and token is metered.
+            # Route inner retries through per-attempt metered timing.
             async def _metered_chat(
                 msgs: list[ChatMessage],
                 *,
                 temperature: float | None = None,
                 json_mode: bool = False,
             ) -> ChatResponse:
-                resp = await self._delegate.chat(
-                    msgs,
-                    temperature=temperature,
-                    json_mode=json_mode,
-                )
-                self._record_chat_response(
-                    resp,
-                    elapsed_ms=int((time.perf_counter() - started) * 1000),
-                    operation=f"structured_output:{schema.__name__}",
-                    call_group=group,
-                    parent_call_id=parent,
-                )
-                return resp
+                t_attempt = time.perf_counter()
+                resp: ChatResponse | None = None
+                try:
+                    resp = await self._delegate.chat(
+                        msgs,
+                        temperature=temperature,
+                        json_mode=json_mode,
+                    )
+                    return resp
+                finally:
+                    attempt_ms = int((time.perf_counter() - t_attempt) * 1000)
+                    self._total_duration_ms += attempt_ms
+                    if resp is not None:
+                        self._record_chat_response(
+                            resp,
+                            elapsed_ms=attempt_ms,
+                            operation=f"structured_output:{schema.__name__}",
+                            call_group=group,
+                            parent_call_id=parent,
+                        )
+                    else:
+                        self.records.append(
+                            LLMCallRecord(
+                                call_id=f"llm_{uuid.uuid4().hex[:10]}",
+                                parent_call_id=parent,
+                                call_group=group,
+                                operation=f"structured_output:{schema.__name__}:error",
+                                model=self.model_name,
+                                raw_requests=1,
+                                usage_known=False,
+                                duration_ms=attempt_ms,
+                            )
+                        )
 
-            try:
-                return await self._delegate.structured_output(
-                    messages, schema, temperature=temperature, _chat_fn=_metered_chat
-                )
-            finally:
-                self._total_duration_ms += int((time.perf_counter() - started) * 1000)
+            return await self._delegate.structured_output(
+                messages, schema, temperature=temperature, _chat_fn=_metered_chat
+            )
         try:
             result = await self._delegate.structured_output(
                 messages, schema, temperature=temperature

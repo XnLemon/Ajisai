@@ -120,11 +120,10 @@ class OpenAILLMProvider:
 
         usage: dict[str, int] = {}
         if resp.usage:
-            usage = {
-                "prompt_tokens": int(resp.usage.prompt_tokens or 0),
-                "completion_tokens": int(resp.usage.completion_tokens or 0),
-                "total_tokens": int(resp.usage.total_tokens or 0),
-            }
+            for field_name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                val = getattr(resp.usage, field_name, None)
+                if val is not None:
+                    usage[field_name] = int(val)
 
         return ChatResponse(
             content=choice.content or "",

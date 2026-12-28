@@ -16,15 +16,12 @@ from pydantic import BaseModel, Field
 
 from ajisai.config import Settings
 from ajisai.ingestion.parser import build_source_anchors, parse_pdf, parse_text
+from ajisai.locales import DEFAULT_LOCALE, Locale
 from ajisai.memory.local_index import LocalIndexStore
 from ajisai.memory.powercontext_bridge import MemoryRecallBundle, PowerContextBridge
 from ajisai.models.domain import PaperRecord
-from ajisai.prompts.tools import (
-    EXTRACT_PAPER_SYSTEM_PROMPT,
-    TOOL_DESCRIPTIONS,
-    build_extract_paper_prompt,
-)
-from ajisai.providers.base import ChatMessage, LLMProvider, ToolDefinition
+from ajisai.prompts.tools import TOOL_DESCRIPTIONS
+from ajisai.providers.base import LLMProvider, ToolDefinition
 from ajisai.tools.academic_clients import AcademicSearchAggregator, merge_and_deduplicate_papers
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -38,6 +35,16 @@ class ToolResult(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
     duration_ms: int = 0
+
+
+@dataclass
+class HarnessTurnArtifacts:
+    """Typed per-turn artifacts accumulated by tools during one harness execution."""
+
+    locale: Locale = DEFAULT_LOCALE
+    find_evidence_runs: list[dict[str, Any]] = field(default_factory=list)
+    extracted_evidence: list[dict[str, Any]] = field(default_factory=list)
+    plan_updates: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -61,18 +68,26 @@ class ToolContext:
     verify_rounds_remaining: int = 0
     find_evidence_mode: Literal["disabled", "rank", "verify"] = "rank"
     visible_source_ids: set[str] = field(default_factory=set)
-    runtime_artifacts: dict[str, Any] = field(default_factory=dict)
+    full_read_source_ids: set[str] = field(default_factory=set)
+    artifacts: HarnessTurnArtifacts = field(default_factory=HarnessTurnArtifacts)
     staged_deliverables: dict[str, Any] = field(default_factory=dict)
 
 
 def resolve_authorized_doc_ids(
     ctx: ToolContext,
-    requested_ids: list[str] | None,
+    requested_ids: Any,
     *,
     require_non_empty: bool = False,
 ) -> list[str] | None:
     """Validate requested paper IDs against `ctx.allowed_paper_ids` without broadening empty scopes."""
-    cleaned = list(dict.fromkeys(str(pid).strip() for pid in (requested_ids or []) if str(pid).strip()))
+    if requested_ids is not None:
+        if not isinstance(requested_ids, list) or not all(
+            isinstance(pid, str) for pid in requested_ids
+        ):
+            raise ValueError("`paper_ids` must be an array of string paper IDs.")
+    cleaned = list(
+        dict.fromkeys(pid.strip() for pid in (requested_ids or []) if pid.strip())
+    )
     if requested_ids is not None and not cleaned:
         raise ValueError("`paper_ids` must be non-empty when explicitly provided.")
     if ctx.allowed_paper_ids is not None:
@@ -413,7 +428,12 @@ class InspectUserDraftTool(ControlledTool):
         draft_id = kwargs.get("draft_id") or ctx.draft_id
         draft = None
         if draft_id:
-            draft = await ctx.local_index.get_draft(str(draft_id))
+            draft = await ctx.local_index.get_draft(str(draft_id), project_id=ctx.project_id)
+            if draft is None:
+                return {
+                    "found": False,
+                    "message": f"Draft `{draft_id}` was not found in this project.",
+                }
         else:
             drafts = await ctx.local_index.list_drafts(ctx.project_id)
             draft = drafts[0] if drafts else None
@@ -450,79 +470,6 @@ class InspectUserDraftTool(ControlledTool):
             ],
             "anchor_ids": [a.source_id for a in anchors[:15]],
         }
-
-
-class PaperDimensionExtract(BaseModel):
-    research_problem: str
-    method: str
-    metrics_and_results: str
-    innovations: str
-    limitations: str
-    citation_ids: list[str] = Field(default_factory=list)
-
-
-class ComparePapersTool(ControlledTool):
-    """Tool 6: Extract structured comparison dimensions across ingested papers & user draft."""
-
-    name = "compare_papers"
-    description = TOOL_DESCRIPTIONS[name]
-    parameters = {
-        "type": "object",
-        "properties": {
-            "paper_ids": {"type": "array", "items": {"type": "string"}},
-            "focus_query": {"type": "string", "default": "method evaluation metrics limitations"},
-        },
-    }
-
-    async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        paper_ids: list[str] = list(kwargs.get("paper_ids") or [])
-        focus_query = str(kwargs.get("focus_query") or "research problem method metrics limitations")
-
-        if not paper_ids:
-            ingested = await ctx.local_index.list_papers(ctx.project_id, ingested_only=True)
-            paper_ids = [p.paper_id for p in ingested[:6]]
-
-        rows: list[dict[str, Any]] = []
-        for pid in paper_ids:
-            paper = await ctx.local_index.get_paper(ctx.project_id, pid)
-            if paper is None:
-                continue
-            anchors = await ctx.local_index.search_anchors_fts(
-                ctx.project_id, focus_query, kind="paper", doc_ids=[pid], limit=6
-            )
-            if ctx.llm is not None and anchors:
-                extracted = await ctx.llm.structured_output(
-                    [
-                        ChatMessage(role="system", content=EXTRACT_PAPER_SYSTEM_PROMPT),
-                        ChatMessage(
-                            role="user",
-                            content=build_extract_paper_prompt(paper.title, anchors),
-                        ),
-                    ],
-                    PaperDimensionExtract,
-                )
-                rows.append(
-                    {
-                        "doc_id": paper.paper_id,
-                        "title": paper.title,
-                        **extracted.model_dump(),
-                    }
-                )
-            else:
-                rows.append(
-                    {
-                        "doc_id": paper.paper_id,
-                        "title": paper.title,
-                        "research_problem": paper.abstract[:220] or "See source anchors.",
-                        "method": anchors[0].excerpt if anchors else "Not extracted (no LLM).",
-                        "metrics_and_results": "See source anchors.",
-                        "innovations": "See source anchors.",
-                        "limitations": "See source anchors.",
-                        "citation_ids": [a.source_id for a in anchors[:3]],
-                    }
-                )
-
-        return {"compared_count": len(rows), "rows": rows}
 
 
 class TracePaperReferencesTool(ControlledTool):
@@ -606,19 +553,12 @@ class ToolRegistry:
 
     @staticmethod
     def default_tools() -> list[ControlledTool]:
-        return [
-            SearchPapersTool(),
-            GetPaperDetailsTool(),
-            TracePaperReferencesTool(),
-            DownloadAndIngestPaperTool(),
-            RecallMemoryTool(),
-            InspectUserDraftTool(),
-            ComparePapersTool(),
-        ]
+        """Return the unified Ajisai controlled tool suite."""
+        return ToolRegistry.harness_tools()
 
     @staticmethod
     def harness_tools() -> list[ControlledTool]:
-        """Tool suite exposed to the RFC 0001 native function-calling Agent Harness."""
+        """Unified tool suite exposed to the native function-calling Agent Harness."""
         from ajisai.tools.delivery_tools import (
             SubmitAugmentTool,
             SubmitCompareTool,

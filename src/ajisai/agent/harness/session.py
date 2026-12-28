@@ -21,7 +21,12 @@ class PendingSteeringInput:
     allow_discovery: bool | None = None
 
 
-def canonical_args_key(tool_name: str, arguments: dict[str, Any], scope_ids: set[str] | None, scope_version: int) -> str:
+def canonical_args_key(
+    tool_name: str,
+    arguments: dict[str, Any],
+    scope_ids: set[str] | None,
+    scope_version: int,
+) -> str:
     """Stable deduplication key scoped by tool name, normalized args, authorized papers, and scope version."""
     scope_part = sorted(scope_ids) if scope_ids is not None else ["*"]
     payload = {
@@ -57,7 +62,9 @@ def _group_chars(group: list[ChatMessage]) -> int:
     for msg in group:
         total += len(msg.content)
         for tc in msg.tool_calls:
-            total += len(tc.name) + len(tc.raw_arguments or json.dumps(tc.arguments, ensure_ascii=False))
+            total += len(tc.name) + len(
+                tc.raw_arguments or json.dumps(tc.arguments, ensure_ascii=False)
+            )
     return total
 
 
@@ -73,12 +80,15 @@ class AgentSession:
     scope_version: int = 1
     messages: list[ChatMessage] = field(default_factory=list)
     visible_source_ids: set[str] = field(default_factory=set)
+    full_read_source_ids: set[str] = field(default_factory=set)
+    visible_order: list[str] = field(default_factory=list)
+    source_doc_map: dict[str, tuple[str, str]] = field(default_factory=dict)  # sid -> (kind, doc_id)
+    inspected_paper_details: set[str] = field(default_factory=set)
     observation_cache: dict[str, str] = field(default_factory=dict)
     pending_inputs: list[PendingSteeringInput] = field(default_factory=list)
     next_input_seq: int = 1
     delivery_retries: int = 0
-    delivered_answer: str | None = None
-    verified_ledger: list[dict[str, Any]] = field(default_factory=list)
+    _last_dropped_groups: int = 0
 
     def __post_init__(self) -> None:
         if not self.messages:
@@ -111,8 +121,21 @@ class AgentSession:
     def has_pending_input(self) -> bool:
         return bool(self.pending_inputs)
 
-    def apply_pending_inputs(self, staged_deliverables: dict[str, Any]) -> list[PendingSteeringInput]:
-        """Drain queued steering instructions, bump scope_version, and prune invalidated staged outputs."""
+    def authorize_discovered_paper(self, paper_id: str) -> None:
+        """Expand authorized paper scope when discovery is enabled and a new paper is added."""
+        if self.allow_discovery and self.allowed_paper_ids is not None and paper_id:
+            if paper_id not in self.allowed_paper_ids:
+                self.allowed_paper_ids.add(paper_id)
+                self.state.allowed_paper_ids = sorted(self.allowed_paper_ids)
+
+    def apply_pending_inputs(
+        self,
+        staged_deliverables: dict[str, Any],
+        *,
+        tool_ctx: Any | None = None,
+        draft_id: str | None = None,
+    ) -> list[PendingSteeringInput]:
+        """Drain queued steering instructions, bump scope_version, and prune invalidated state."""
         if not self.pending_inputs:
             return []
         applied = list(self.pending_inputs)
@@ -136,26 +159,35 @@ class AgentSession:
                 self.state.allowed_paper_ids = (
                     sorted(self.allowed_paper_ids) if self.allowed_paper_ids is not None else None
                 )
-                # Drop any staged deliverables containing citations outside the narrowed scope
                 if self.allowed_paper_ids is not None:
-                    self._prune_staged_deliverables(staged_deliverables)
-                    self.verified_ledger = [
-                        rec
-                        for rec in self.verified_ledger
-                        if not rec.get("doc_id") or rec["doc_id"] in self.allowed_paper_ids
-                    ]
+                    self._prune_scope(
+                        staged_deliverables,
+                        tool_ctx=tool_ctx,
+                        draft_id=draft_id,
+                    )
             note = item.instruction
             if item.paper_ids is not None:
-                note += f"\n[Updated authorized paper_ids (scope v{self.scope_version}): {', '.join(sorted(self.allowed_paper_ids or set()))}]"
+                note += (
+                    f"\n[Updated authorized paper_ids (scope v{self.scope_version}): "
+                    f"{', '.join(sorted(self.allowed_paper_ids or set()))}]"
+                )
             if item.allow_discovery is not None:
                 note += f"\n[External discovery allowed: {'yes' if self.allow_discovery else 'no'}]"
             self.messages.append(ChatMessage(role="user", content=f"[Mid-turn update] {note}"))
         return applied
 
-    def _prune_staged_deliverables(self, staged: dict[str, Any]) -> None:
+    def _prune_scope(
+        self,
+        staged: dict[str, Any],
+        *,
+        tool_ctx: Any | None,
+        draft_id: str | None,
+    ) -> None:
         if self.allowed_paper_ids is None:
             return
         allowed = self.allowed_paper_ids
+
+        # 1. Prune staged deliverables citing papers outside the narrowed scope
         to_drop: list[str] = []
         for action, out in staged.items():
             invalid = False
@@ -165,9 +197,12 @@ class AgentSession:
                         invalid = True
             elif action == "compare":
                 for row in getattr(out, "rows", []):
-                    if (not row.is_user_draft and row.doc_id not in allowed) or any(
-                        c.kind == "paper" and c.doc_id not in allowed for c in row.citations
-                    ):
+                    if row.is_user_draft:
+                        if draft_id is None or row.doc_id != draft_id:
+                            invalid = True
+                    elif row.doc_id not in allowed:
+                        invalid = True
+                    if any(c.kind == "paper" and c.doc_id not in allowed for c in row.citations):
                         invalid = True
             elif action == "rewrite":
                 for edit in getattr(out, "edits", []):
@@ -177,6 +212,25 @@ class AgentSession:
                 to_drop.append(action)
         for action in to_drop:
             staged.pop(action, None)
+
+        # 2. Prune revoked paper source IDs from session + tool_ctx + extracted evidence
+        revoked: set[str] = set()
+        for sid, (kind, doc_id) in list(self.source_doc_map.items()):
+            if kind == "paper" and doc_id not in allowed:
+                revoked.add(sid)
+        if revoked:
+            self.visible_source_ids -= revoked
+            self.full_read_source_ids -= revoked
+            self.visible_order = [sid for sid in self.visible_order if sid not in revoked]
+            self.state.visible_source_ids = list(self.visible_order)
+            if tool_ctx is not None:
+                tool_ctx.visible_source_ids -= revoked
+                tool_ctx.full_read_source_ids -= revoked
+                tool_ctx.artifacts.extracted_evidence = [
+                    rec
+                    for rec in tool_ctx.artifacts.extracted_evidence
+                    if rec.get("source_id") not in revoked
+                ]
 
     def record_assistant(self, reply: ChatResponse) -> None:
         self.messages.append(
@@ -194,29 +248,29 @@ class AgentSession:
         self.messages.append(ChatMessage(role="user", content=content))
 
     def record_visible_anchors(self, anchors: list[SourceAnchor], *, source_tool: str = "") -> int:
+        del source_tool
         added = 0
         for anchor in anchors:
+            self.source_doc_map[anchor.source_id] = (anchor.kind, anchor.doc_id)
             if anchor.source_id not in self.visible_source_ids:
                 self.visible_source_ids.add(anchor.source_id)
+                self.visible_order.append(anchor.source_id)
                 added += 1
-                self.verified_ledger.append(
-                    {
-                        "source_id": anchor.source_id,
-                        "doc_id": anchor.doc_id,
-                        "section_path": anchor.section_path,
-                        "page_start": anchor.page_start,
-                        "source_tool": source_tool,
-                    }
-                )
-        self.state.visible_source_ids = sorted(self.visible_source_ids)
+        self.state.visible_source_ids = list(self.visible_order)
         return added
 
-    def sync_visible_from_context(self, ctx_visible: set[str]) -> int:
-        new_ids = ctx_visible - self.visible_source_ids
-        if new_ids:
-            self.visible_source_ids.update(new_ids)
-            self.state.visible_source_ids = sorted(self.visible_source_ids)
-        return len(new_ids)
+    def sync_from_context(self, ctx_visible: set[str], ctx_full_read: set[str]) -> tuple[int, int]:
+        """Sync newly seen and newly full-read source IDs; return `(new_visible, new_full_read)`."""
+        new_vis = ctx_visible - self.visible_source_ids
+        if new_vis:
+            for sid in sorted(new_vis):
+                self.visible_source_ids.add(sid)
+                self.visible_order.append(sid)
+            self.state.visible_source_ids = list(self.visible_order)
+        new_full = ctx_full_read - self.full_read_source_ids
+        if new_full:
+            self.full_read_source_ids.update(new_full)
+        return len(new_vis), len(new_full)
 
     def build_bounded_messages(self, *, max_chars: int = 36000) -> list[ChatMessage]:
         """Return a context-bounded view keeping tool_call / tool result groups strictly atomic."""
@@ -225,7 +279,6 @@ class AgentSession:
         if total <= max_chars or len(groups) <= 4:
             return [m for g in groups for m in g]
 
-        # Keep head (system + initial task), always keep latest steering updates and trailing 4 groups.
         head = groups[:2]
         tail_count = min(4, len(groups) - 2)
         middle = groups[2 : len(groups) - tail_count]
@@ -235,9 +288,12 @@ class AgentSession:
         dropped_count = 0
         budget = max_chars - sum(_group_chars(g) for g in head) - sum(_group_chars(g) for g in tail)
 
-        # Preserve mid-turn steering updates unconditionally; keep newest remaining middle groups.
         for g in reversed(middle):
-            is_steering = len(g) == 1 and g[0].role == "user" and g[0].content.startswith("[Mid-turn update]")
+            is_steering = (
+                len(g) == 1
+                and g[0].role == "user"
+                and g[0].content.startswith("[Mid-turn update]")
+            )
             g_size = _group_chars(g)
             if is_steering or budget >= g_size:
                 kept_middle.append(g)
@@ -247,14 +303,25 @@ class AgentSession:
         kept_middle.reverse()
 
         if dropped_count > 0:
-            self.state.compaction_count += 1
-            seen_note = ", ".join(sorted(self.visible_source_ids)[-18:]) or "(none)"
+            if dropped_count > self._last_dropped_groups:
+                self.state.compaction_count += 1
+                self._last_dropped_groups = dropped_count
+            seen_note = ", ".join(self.visible_order[-18:]) or "(none)"
             summary_msg = ChatMessage(
                 role="user",
                 content=(
                     f"[Context compacted: {dropped_count} earlier step group(s) removed to stay within window. "
-                    f"Already-seen source_ids remain verifiable via `read_passage`: {seen_note}]"
+                    f"Recent authorized source_ids remain verifiable via `read_passage`: {seen_note}]"
                 ),
             )
-            return [*(m for g in head for m in g), summary_msg, *(m for g in kept_middle for m in g), *(m for g in tail for m in g)]
-        return [*(m for g in head for m in g), *(m for g in kept_middle for m in g), *(m for g in tail for m in g)]
+            return [
+                *(m for g in head for m in g),
+                summary_msg,
+                *(m for g in kept_middle for m in g),
+                *(m for g in tail for m in g),
+            ]
+        return [
+            *(m for g in head for m in g),
+            *(m for g in kept_middle for m in g),
+            *(m for g in tail for m in g),
+        ]

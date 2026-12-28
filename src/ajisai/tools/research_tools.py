@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from typing import Any, Literal
 
 from ajisai.agent.evidence import (
@@ -118,6 +119,7 @@ class ReadPassageTool(ControlledTool):
 
         for p in passages:
             ctx.visible_source_ids.add(p.source_id)
+            ctx.full_read_source_ids.add(p.source_id)
 
         return {
             "requested_source_id": source_id,
@@ -205,17 +207,36 @@ class FindEvidenceTool(ControlledTool):
         )
         effective_mode: Literal["rank", "verify"] = requested_mode
         downgraded_reason = ""
+        reserved_verify = False
         if requested_mode == "verify":
+            pre_granted = kwargs.get("_verify_granted")
             if ctx.find_evidence_mode != "verify":
                 effective_mode = "rank"
                 downgraded_reason = "verify_mode_disallowed_by_policy"
+            elif pre_granted is False:
+                effective_mode = "rank"
+                downgraded_reason = "verify_budget_exhausted"
+            elif pre_granted is True:
+                reserved_verify = True
             elif ctx.verify_rounds_remaining <= 0:
                 effective_mode = "rank"
                 downgraded_reason = "verify_budget_exhausted"
+            else:
+                # Reserve synchronously BEFORE the first await to prevent parallel overspend.
+                ctx.verify_rounds_remaining -= 1
+                reserved_verify = True
 
         top_k = max(1, min(int(kwargs.get("top_k", 5)), 8))
         pool_k = max(10, top_k * 2)
-        raw_queries = [str(q).strip() for q in (kwargs.get("queries") or []) if str(q).strip()]
+        raw_queries_in = kwargs.get("queries")
+        if raw_queries_in is not None and (
+            not isinstance(raw_queries_in, list)
+            or not all(isinstance(q, str) for q in raw_queries_in)
+        ):
+            if reserved_verify and kwargs.get("_verify_granted") is None:
+                ctx.verify_rounds_remaining += 1
+            raise ValueError("`queries` must be an array of strings.")
+        raw_queries = [q.strip() for q in (raw_queries_in or []) if q.strip()]
         queries = list(dict.fromkeys(raw_queries))[:3]
 
         initial_pool = None
@@ -240,6 +261,7 @@ class FindEvidenceTool(ControlledTool):
             replan_acceptance_gate=(effective_mode == "verify"),
             extract_evidence=False,
             decision_temperature=0.0,
+            trace_retrieval=True,
         )
 
         context_title = titles[0] if len(titles) == 1 else ""
@@ -248,26 +270,35 @@ class FindEvidenceTool(ControlledTool):
             if isinstance(ctx.llm, MeteredLLMProvider)
             else contextlib.nullcontext()
         )
-        with meter_cm:
-            pipe_res = await retrieve_and_extract_evidence(
-                query=question,
-                project_id=ctx.project_id,
-                local_index=ctx.local_index,
-                llm=ctx.llm,
-                config=config,
-                context_title=context_title,
-                kind="paper",
-                doc_ids=doc_ids,
-                initial_pool=initial_pool,
-                planner_queries=queries or None,
-            )
+        t_start = time.perf_counter()
+        try:
+            with meter_cm:
+                pipe_res = await retrieve_and_extract_evidence(
+                    query=question,
+                    project_id=ctx.project_id,
+                    local_index=ctx.local_index,
+                    llm=ctx.llm,
+                    config=config,
+                    context_title=context_title,
+                    kind="paper",
+                    doc_ids=doc_ids,
+                    initial_pool=initial_pool,
+                    planner_queries=queries or None,
+                )
+        except Exception:
+            if reserved_verify and kwargs.get("_verify_granted") is None:
+                ctx.verify_rounds_remaining += 1
+            raise
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
 
-        if effective_mode == "verify":
-            ctx.verify_rounds_remaining = max(0, ctx.verify_rounds_remaining - 1)
+        # Refund verify slot if no additional replan retrieval actually executed
+        if reserved_verify and pipe_res.replan_count == 0 and kwargs.get("_verify_granted") is None:
+            ctx.verify_rounds_remaining += 1
 
         for anchor in pipe_res.anchors:
             ctx.visible_source_ids.add(anchor.source_id)
 
+        actual_queries = pipe_res.queries.get("initial") or queries or [question]
         run_record = {
             "subtask_id": kwargs.get("subtask_id"),
             "question": question,
@@ -275,21 +306,25 @@ class FindEvidenceTool(ControlledTool):
             "mode_requested": requested_mode,
             "mode_executed": effective_mode,
             "downgraded_reason": downgraded_reason,
-            "queries_used": queries or pipe_res.queries.get("initial", [question]),
+            "queries_used": actual_queries,
             "replan_count": pipe_res.replan_count,
             "replan_accepted": pipe_res.replan_accepted,
             "replan_reason": pipe_res.replan_reason,
+            "replan_new_support": pipe_res.replan_new_support,
+            "replan_lost_support": pipe_res.replan_lost_support,
             "sub_tool_calls": pipe_res.tool_calls,
+            "elapsed_ms": elapsed_ms,
+            "round1_source_ids": [a.source_id for a in pipe_res.round1_anchors],
             "source_ids": [a.source_id for a in pipe_res.anchors],
         }
-        ctx.runtime_artifacts.setdefault("find_evidence_runs", []).append(run_record)
+        ctx.artifacts.find_evidence_runs.append(run_record)
 
         return {
             "question": question,
             "paper_ids": doc_ids,
             "mode_executed": effective_mode,
             "downgraded_reason": downgraded_reason or None,
-            "queries_used": run_record["queries_used"],
+            "queries_used": actual_queries,
             "replan_count": pipe_res.replan_count,
             "replan_accepted": pipe_res.replan_accepted,
             "replan_reason": pipe_res.replan_reason or None,
@@ -369,7 +404,7 @@ class ExtractEvidenceFactsTool(ControlledTool):
                 temperature=0.0,
             )
         dumped = [item.model_dump() for item in items]
-        ctx.runtime_artifacts.setdefault("extracted_evidence", []).extend(dumped)
+        ctx.artifacts.extracted_evidence.extend(dumped)
         return {"question": question, "count": len(dumped), "items": dumped}
 
 
@@ -423,5 +458,5 @@ class UpdatePlanTool(ControlledTool):
                     "status": status,
                 }
             )
-        ctx.runtime_artifacts["plan_updates"] = cleaned
+        ctx.artifacts.plan_updates = cleaned
         return {"updated": True, "subtask_count": len(cleaned), "subtasks": cleaned}

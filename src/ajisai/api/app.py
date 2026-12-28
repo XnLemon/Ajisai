@@ -339,12 +339,15 @@ def create_app(
 
     @app.post("/v1/runs/{run_id}/steer")
     async def steer_run(run_id: str, req: SteerRunRequest) -> dict[str, Any]:
-        accepted = svc.steer_run(
-            run_id,
-            req.instruction,
-            paper_ids=req.paper_ids,
-            allow_discovery=req.allow_discovery,
-        )
+        try:
+            accepted = await svc.steer_run(
+                run_id,
+                req.instruction,
+                paper_ids=req.paper_ids,
+                allow_discovery=req.allow_discovery,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not accepted:
             raise HTTPException(status_code=409, detail="Run is not an active steerable harness session")
         return {"run_id": run_id, "queued": True}

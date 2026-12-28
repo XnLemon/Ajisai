@@ -150,9 +150,16 @@ class LocalIndexStore:
             await conn.commit()
         return draft
 
-    async def get_draft(self, draft_id: str) -> DraftDocument | None:
+    async def get_draft(
+        self, draft_id: str, *, project_id: str | None = None
+    ) -> DraftDocument | None:
+        sql = "SELECT * FROM drafts WHERE draft_id = ?"
+        params: list[Any] = [draft_id]
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            params.append(project_id)
         async with self._connect() as conn:
-            cur = await conn.execute("SELECT * FROM drafts WHERE draft_id = ?", (draft_id,))
+            cur = await conn.execute(sql, params)
             row = await cur.fetchone()
         return self._row_to_draft(row) if row else None
 
@@ -494,6 +501,8 @@ class LocalIndexStore:
         limit: int = 12,
         fallback: bool = True,
     ) -> list[SourceAnchor]:
+        if doc_ids is not None and not doc_ids:
+            return []
         fts_query = _to_fts_query(query)
         pool_limit = max(limit * 3, 24)
         async with self._connect() as conn:
@@ -602,6 +611,7 @@ class LocalIndexStore:
                 resolved.append(
                     ResolvedCitation(
                         source_id=anchor.source_id,
+                        kind=anchor.kind,
                         doc_id=anchor.doc_id,
                         doc_title=anchor.doc_title,
                         section_path=anchor.section_path,

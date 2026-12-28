@@ -33,6 +33,7 @@ from ajisai.models.agent import ResearchTaskRequest, WorkflowAction
 from ajisai.models.domain import PaperRecord
 from ajisai.providers.factory import create_llm_provider
 from ajisai.service import AjisaiService
+from eval.runners import _is_abstention_text
 
 
 @dataclass
@@ -131,17 +132,23 @@ def build_smoke_cases() -> list[AgentLoopCase]:
                 )
             ],
             actions=[],
-            expected_terms=["not", "report"],
+            expected_terms=[],
+            forbidden_terms=[],
         ),
     ]
 
 
 def _score_case(case: AgentLoopCase, result_text: str, run_dict: dict[str, Any]) -> dict[str, Any]:
     low = result_text.lower()
-    terms_ok = all(t.lower() in low for t in case.expected_terms)
+    is_unans = case.case_id == "unanswerable_boundary"
+    terms_ok = (
+        _is_abstention_text(result_text)
+        if is_unans
+        else all(t.lower() in low for t in case.expected_terms)
+    )
     no_forbidden = not any(t.lower() in low for t in case.forbidden_terms)
     cites = run_dict.get("citations") or []
-    trace_ok = all(bool(c.get("verified")) for c in cites)
+    trace_ok = all(bool(c.get("verified")) for c in cites) and (is_unans or len(cites) >= 1)
     has_actions = bool(case.actions)
     deliverables_ok = True
     if has_actions:
@@ -162,15 +169,13 @@ def _score_case(case: AgentLoopCase, result_text: str, run_dict: dict[str, Any])
 
 
 def _arm_request_kwargs(arm: str) -> dict[str, Any]:
-    if arm == "L":
-        return {"engine": "legacy"}
     if arm == "N":
         return {"engine": "harness", "find_evidence_mode": "disabled"}
     if arm == "A":
         return {"engine": "harness", "find_evidence_mode": "rank"}
     if arm == "AV":
         return {"engine": "harness", "find_evidence_mode": "verify"}
-    raise ValueError(f"Unknown arm `{arm}`. Use comma-separated values from: L,N,A,AV")
+    raise ValueError(f"Unknown arm `{arm}`. Use comma-separated values from: N,A,AV (legacy archived at ec33a67)")
 
 
 async def run_agent_loop_eval(
@@ -296,7 +301,7 @@ async def run_agent_loop_eval(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="RFC 0001 end-to-end Agent Loop smoke benchmark.")
-    parser.add_argument("--arms", default="L,N,A", help="Comma-separated arms (L,N,A,AV).")
+    parser.add_argument("--arms", default="N,A", help="Comma-separated arms (N,A,AV).")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of smoke cases.")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output path.")
     args = parser.parse_args()

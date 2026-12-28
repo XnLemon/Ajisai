@@ -50,7 +50,197 @@ class ScriptedLLMProvider:
         temperature: float | None = None,
         json_mode: bool = False,
     ) -> ChatResponse:
-        return ChatResponse(content="ok", model=self.model_name)
+        import json as _json
+
+        from ajisai.providers.base import ToolCall
+
+        if not tools:
+            return ChatResponse(content="ok", model=self.model_name, finish_reason="stop")
+
+        tool_names = {t.name for t in tools}
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        called = [m.name for m in tool_msgs]
+        user_init = next((m.content for m in messages if m.role == "user"), "")
+        requested_actions = [
+            act for act in ("augment", "compare", "rewrite") if f"submit_{act}" in tool_names
+        ]
+        # Extract active draft ID from initial prompt header if present
+        draft_match = re.search(r"User Draft \(`([^`]+)`", user_init)
+        active_draft_id = draft_match.group(1) if draft_match else "user_draft"
+
+        if "search_papers" not in called and "search_papers" in tool_names:
+            return ChatResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c_search_1",
+                        name="search_papers",
+                        arguments={"query": "agent memory literature review"},
+                    ),
+                    ToolCall(
+                        id="c_search_2",
+                        name="search_papers",
+                        arguments={"query": "citation grounding faithfulness benchmark"},
+                    ),
+                ],
+                model=self.model_name,
+                finish_reason="tool_calls",
+            )
+        if "download_and_ingest_paper" not in called and "download_and_ingest_paper" in tool_names:
+            return ChatResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c_ing_1",
+                        name="download_and_ingest_paper",
+                        arguments={"paper_id": "arxiv:2502.00001"},
+                    ),
+                    ToolCall(
+                        id="c_ing_2",
+                        name="download_and_ingest_paper",
+                        arguments={"paper_id": "arxiv:2503.00002"},
+                    ),
+                ],
+                model=self.model_name,
+                finish_reason="tool_calls",
+            )
+        if "recall_memory" not in called and "recall_memory" in tool_names:
+            calls = [
+                ToolCall(
+                    id="c_rec",
+                    name="recall_memory",
+                    arguments={"query": "scoped memory citation grounding", "kind": "paper"},
+                )
+            ]
+            if "inspect_user_draft" in tool_names:
+                calls.append(ToolCall(id="c_draft", name="inspect_user_draft", arguments={}))
+            return ChatResponse(
+                tool_calls=calls,
+                model=self.model_name,
+                finish_reason="tool_calls",
+            )
+
+        # Find verified anchors returned by recall_memory / inspect_user_draft
+        paper_sid_by_doc: dict[str, str] = {}
+        draft_sid = ""
+        for tm in tool_msgs:
+            try:
+                data = _json.loads(tm.content)
+            except Exception:
+                continue
+            if tm.name == "recall_memory":
+                for a in data.get("anchors") or []:
+                    if a.get("kind") == "paper" and a.get("doc_id"):
+                        paper_sid_by_doc.setdefault(a["doc_id"], a["source_id"])
+            elif tm.name == "inspect_user_draft":
+                ids = data.get("anchor_ids") or []
+                if ids:
+                    draft_sid = ids[0]
+
+        p1_sid = paper_sid_by_doc.get("arxiv:2502.00001") or next(iter(paper_sid_by_doc.values()), "")
+        p2_sid = paper_sid_by_doc.get("arxiv:2503.00002") or p1_sid
+
+        missing_submits = [a for a in requested_actions if f"submit_{a}" not in called]
+        if missing_submits:
+            batch: list[ToolCall] = []
+            for act in missing_submits:
+                if act == "augment":
+                    batch.append(
+                        ToolCall(
+                            id="c_sub_aug",
+                            name="submit_augment",
+                            arguments={
+                                "summary": "建议在相关工作中补充作用域记忆与引用核验文献。",
+                                "suggestions": [
+                                    {
+                                        "target_section": "2. Related Work",
+                                        "gap_description": "缺少关于作用域记忆降低 Token 消耗的文献对比。",
+                                        "suggested_addition": (
+                                            f"近期研究表明，分层作用域记忆能够显著降低长程推理 Token 开销 [cite:{p1_sid}]。"
+                                        ),
+                                        "recommended_papers": ["Scoped Memory Agents"],
+                                        "citation_ids": [p1_sid] if p1_sid else [],
+                                    }
+                                ],
+                            },
+                        )
+                    )
+                elif act == "compare":
+                    batch.append(
+                        ToolCall(
+                            id="c_sub_cmp",
+                            name="submit_compare",
+                            arguments={
+                                "summary": "已完成本人论文草稿与关键文献的五维对比。",
+                                "rows": [
+                                    {
+                                        "doc_id": active_draft_id,
+                                        "title": "My Thesis Draft",
+                                        "is_user_draft": True,
+                                        "research_problem": "科研文献调研与辅助写作溯源",
+                                        "method": "PowerContext 分层记忆 + 原生 Agent Harness",
+                                        "metrics_and_results": "待补充对照实验结果",
+                                        "innovations": "将本地锚点索引与 PowerContext Scope 结合",
+                                        "limitations": "当前缺少多跳引文图谱扩展",
+                                        "citation_ids": [draft_sid] if draft_sid else [],
+                                    },
+                                    {
+                                        "doc_id": "arxiv:2502.00001",
+                                        "title": "Scoped Memory Agents",
+                                        "is_user_draft": False,
+                                        "research_problem": "多会话智能体上下文膨胀问题",
+                                        "method": "Atomic + Topic 分层记忆",
+                                        "metrics_and_results": "节省 62% Token",
+                                        "innovations": "按 Scope 隔离记忆并附带来源证据",
+                                        "limitations": "未针对双栏学术 PDF 页码定位优化",
+                                        "citation_ids": [p1_sid] if p1_sid else [],
+                                    },
+                                    {
+                                        "doc_id": "arxiv:2503.00002",
+                                        "title": "Grounded Citation Verification Benchmark",
+                                        "is_user_draft": False,
+                                        "research_problem": "引用溯源基准评测",
+                                        "method": "页码级核验",
+                                        "metrics_and_results": "高精确率",
+                                        "innovations": "忠实度指标",
+                                        "limitations": "仅英文语料",
+                                        "citation_ids": [p2_sid] if p2_sid else [],
+                                    },
+                                ],
+                                "key_differences_vs_draft": [
+                                    "本文在 PowerContext 基础上新增了精确到页码章节的本地锚点核验。"
+                                ],
+                            },
+                        )
+                    )
+                elif act == "rewrite":
+                    batch.append(
+                        ToolCall(
+                            id="c_sub_rw",
+                            name="submit_rewrite",
+                            arguments={
+                                "summary": "已对 Related Work 段落给出带溯源依据的改写建议。",
+                                "edits": [
+                                    {
+                                        "target_section": "2. Related Work",
+                                        "original_excerpt": "Traditional RAG often hallucinates citations.",
+                                        "rewritten_text": (
+                                            "Traditional flat-chunk RAG struggles with cross-session continuity and "
+                                            f"verifiable attribution; in contrast, scoped memory runtimes [cite:{p1_sid}] "
+                                            "preserve source provenance while bounding prompt size."
+                                        ),
+                                        "rationale": "引入已有文献证据并提升学术表达严谨度。",
+                                        "citation_ids": [p1_sid] if p1_sid else [],
+                                    }
+                                ],
+                            },
+                        )
+                    )
+            return ChatResponse(tool_calls=batch, model=self.model_name, finish_reason="tool_calls")
+
+        return ChatResponse(
+            content="All requested deliverables validated and staged.",
+            model=self.model_name,
+            finish_reason="stop",
+        )
 
     async def structured_output(
         self,
@@ -278,7 +468,7 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         draft_id = draft_resp.json()["draft"]["draft_id"]
         assert draft_resp.json()["sync"]["backend"] == "powercontext"
 
-        # 4. Run full autonomous loop (sync=true) covering plan -> search -> ingest -> replan -> augment/compare/rewrite
+        # 4. Run full autonomous native harness loop (sync=true)
         run_resp = await client.post(
             f"/v1/projects/{project_id}/runs?sync=true",
             json={
@@ -293,15 +483,14 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         assert run_resp.status_code == 200
         run_data = run_resp.json()
         assert run_data["status"] == "completed"
-        assert run_data["metrics"]["replan_count"] == 1
+        assert run_data["engine_used"] == "harness"
         assert run_data["metrics"]["papers_ingested"] == 2
         assert run_data["metrics"]["traceability_rate"] == 1.0
         assert run_data["metrics"]["tool_accuracy"] == 1.0
-        assert run_data["metrics"]["memory_backend"] == "powercontext"
 
         # Verify all 3 core paper workflows produced resolved, grounded citations
         assert "Scoped Memory Agents" in run_data["augment"]["markdown"]
-        assert len(run_data["compare"]["rows"]) == 2
+        assert len(run_data["compare"]["rows"]) == 3
         assert "[Scoped Memory Agents," in run_data["rewrite"]["edits"][0]["rewritten_text"]
 
         # Verify ingested paper cards and run synthesis were persisted to PowerContext memory
@@ -319,9 +508,9 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         events = await store.list_trace_events(run_data["run_id"])
         event_types = [e.event_type for e in events]
         assert event_types[0] == "run_started"
-        assert "plan_created" in event_types
-        assert "replan_triggered" in event_types
-        assert "workflow_completed" in event_types
+        assert "step_started" in event_types
+        assert "tool_called" in event_types
+        assert "paper_ingested" in event_types
         assert event_types[-1] == "run_completed"
 
         # 7. Per-request locale override switches report labels without changing server config
@@ -484,6 +673,7 @@ async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> Non
             assert body["has_api_key"] is True
             assert "newsecret" not in body["api_key_preview"]
             assert svc.llm.model_name == "claude-3-7-sonnet"
+            assert svc.harness._llm.model_name == "claude-3-7-sonnet"
             assert (tmp_path / "ajisai_cfg" / "runtime_models.json").is_file()
 
             # 3. Local gateway discovery detects Magpie and reports Ollama unreachable cleanly
@@ -495,18 +685,31 @@ async def test_model_settings_fetch_and_gateway_discovery(tmp_path: Path) -> Non
             assert by_id["ollama"]["reachable"] is False
 
 
-async def test_parallel_workflows_and_run_cancellation(tmp_path: Path) -> None:
+async def test_parallel_tools_and_run_cancellation(tmp_path: Path) -> None:
     import asyncio
     import time
 
-    from ajisai.agent.orchestrator import ResearchAgentOrchestrator
     from ajisai.models.agent import ResearchTaskRequest
+    from ajisai.providers.base import ToolCall
 
     class SlowParallelLLM(ScriptedLLMProvider):
-        async def structured_output(self, messages, schema, *, temperature=None):  # type: ignore[override]
-            if schema in (_AugmentLLMResult, _CompareLLMResult, _RewriteLLMResult):
-                await asyncio.sleep(0.15)
-            return await super().structured_output(messages, schema, temperature=temperature)
+        async def chat(self, messages, *, tools=None, temperature=None, json_mode=False):  # type: ignore[override]
+            tool_msgs = [m for m in messages if m.role == "tool"]
+            if not tool_msgs:
+                return ChatResponse(
+                    tool_calls=[
+                        ToolCall(id="p1", name="search_papers", arguments={"query": "memory"}),
+                        ToolCall(id="p2", name="search_papers", arguments={"query": "citation"}),
+                    ],
+                    model=self.model_name,
+                    finish_reason="tool_calls",
+                )
+            return ChatResponse(content="Done.", model=self.model_name, finish_reason="stop")
+
+    class SlowSearchAggregator(FakeAcademicAggregator):
+        async def search(self, query: str, *, max_results: int = 8, providers: list[str] | None = None):
+            await asyncio.sleep(0.15)
+            return await super().search(query, max_results=max_results, providers=providers)
 
     settings = Settings(data_dir=tmp_path / "ajisai_par", max_replan_rounds=0)
     store = LocalIndexStore(settings.db_path)
@@ -514,58 +717,49 @@ async def test_parallel_workflows_and_run_cancellation(tmp_path: Path) -> None:
     fake_pc = FakePowerContextClient()
     bridge = PowerContextBridge(settings, store, client=fake_pc)  # type: ignore[arg-type]
     llm = SlowParallelLLM()
-    fake_search = FakeAcademicAggregator(settings)
+    slow_search = SlowSearchAggregator(settings)
     svc = AjisaiService(
         settings=settings,
         llm=llm,  # type: ignore[arg-type]
         local_index=store,
         memory_bridge=bridge,
-        search_aggregator=fake_search,
+        search_aggregator=slow_search,
     )
     proj = await svc.create_project("Parallel Test")
-    draft, _ = await svc.ingest_draft(proj.project_id, title="Draft", content="# D\n\n## Intro\nHi.\n")
 
-    # 1. Verify all 3 workflows run concurrently (< 0.42s instead of >= 0.45s sequential)
-    orch = ResearchAgentOrchestrator(
-        settings=settings,
-        llm=llm,  # type: ignore[arg-type]
-        local_index=store,
-        memory_bridge=bridge,
-        search_aggregator=fake_search,
-        tool_registry=svc.tool_registry,
-    )
+    # 1. Verify independent read-only tool calls execute concurrently (< 0.28s vs >= 0.30s sequential)
     t0 = time.perf_counter()
-    res = await orch.run(
-        proj,
-        ResearchTaskRequest(
-            task="Check intro",
-            actions=["augment", "compare", "rewrite"],
-            draft_id=draft.draft_id,
-            max_papers=1,
-            max_replan_rounds=0,
-        ),
+    res = await svc.run_research(
+        proj.project_id,
+        ResearchTaskRequest(task="Check papers", actions=[], max_papers=2),
     )
     elapsed = time.perf_counter() - t0
     assert res.status == "completed"
-    assert res.augment is not None and res.compare is not None and res.rewrite is not None
-    assert elapsed < 0.42, f"Expected parallel workflows < 0.42s, got {elapsed:.3f}s"
+    assert elapsed < 0.28, f"Expected parallel read tools < 0.28s, got {elapsed:.3f}s"
 
-    # 2. Verify POST /v1/runs/{run_id}/cancel cancels an active run & is idempotent on completed runs
+    # 2. Verify POST /v1/runs/{run_id}/cancel cancels an active run & sync=false rejects empty paper_ids
     class HangingLLM(ScriptedLLMProvider):
-        async def structured_output(self, messages, schema, *, temperature=None):  # type: ignore[override]
+        async def chat(self, messages, *, tools=None, temperature=None, json_mode=False):  # type: ignore[override]
             await asyncio.sleep(30)
-            return await super().structured_output(messages, schema, temperature=temperature)
+            return ChatResponse(content="late", model=self.model_name, finish_reason="stop")
 
     cancel_svc = AjisaiService(
         settings=settings,
         llm=HangingLLM(),  # type: ignore[arg-type]
         local_index=store,
         memory_bridge=bridge,
-        search_aggregator=fake_search,
+        search_aggregator=slow_search,
     )
     app = create_app(service=cancel_svc)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        # sync=false MUST return HTTP 400 immediately on empty paper_ids (P0-6)
+        bad_bg = await client.post(
+            f"/v1/projects/{proj.project_id}/runs",
+            json={"task": "Invalid scope", "paper_ids": [], "actions": []},
+        )
+        assert bad_bg.status_code == 400
+
         # Idempotent on already completed run
         idem_resp = await client.post(f"/v1/runs/{res.run_id}/cancel")
         assert idem_resp.status_code == 200
@@ -574,7 +768,7 @@ async def test_parallel_workflows_and_run_cancellation(tmp_path: Path) -> None:
         # Cancel an active background run
         start_resp = await client.post(
             f"/v1/projects/{proj.project_id}/runs",
-            json={"task": "Slow hanging task", "actions": ["rewrite"], "max_replan_rounds": 0},
+            json={"task": "Slow hanging task", "actions": []},
         )
         assert start_resp.status_code == 200
         run_id = start_resp.json()["run_id"]
