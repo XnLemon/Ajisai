@@ -253,8 +253,10 @@ class LineCurveChart:
             )
 
         n_x = max(1, len(self.x_labels))
+        x_margin = min(36.0, plot_w * 0.08) if n_x > 1 else 0.0
+        inner_w = max(1.0, plot_w - 2 * x_margin)
         xs = [
-            pad_l + (plot_w * i / max(1, n_x - 1)) if n_x > 1 else pad_l + plot_w / 2
+            pad_l + x_margin + (inner_w * i / max(1, n_x - 1)) if n_x > 1 else pad_l + plot_w / 2
             for i in range(n_x)
         ]
         for x_pos, x_lbl in zip(xs, self.x_labels, strict=False):
@@ -264,6 +266,7 @@ class LineCurveChart:
                 f'fill="{p.ink}">{_esc(x_lbl)}</text>'
             )
 
+        series_pts: list[tuple[list[tuple[float, float]], list[float], str, str]] = []
         for _label, vals, color_tok in self.series:
             col = p.resolve(color_tok)
             sw = "2.6" if color_tok in {"accent", "sage"} else "2.0"
@@ -272,6 +275,7 @@ class LineCurveChart:
                 (xs[i], pad_t + plot_h * (1.0 - (v - self.y_min) / span))
                 for i, v in enumerate(vals[:n_x])
             ]
+            series_pts.append((pts, vals, color_tok, col))
             if len(pts) >= 2:
                 d_str = " ".join(
                     f"{'M' if idx == 0 else 'L'} {_fmt(px)} {_fmt(py)}"
@@ -281,17 +285,71 @@ class LineCurveChart:
                     f'<path d="{d_str}" fill="none" stroke="{col}" stroke-width="{sw}" '
                     f'stroke-linecap="round" stroke-linejoin="round"{dash}/>'
                 )
-            for idx, (px, py) in enumerate(pts):
+
+        # Draw all markers above lines
+        for pts, _vals, _color_tok, col in series_pts:
+            for px, py in pts:
                 parts.append(
                     f'<circle cx="{_fmt(px)}" cy="{_fmt(py)}" r="4.2" '
                     f'fill="{p.surface}" stroke="{col}" stroke-width="2.2"/>'
                 )
-                if idx == len(pts) - 1 or color_tok == "accent":
+
+        # Draw collision-free point labels above markers:
+        # - Intermediate columns: label highlighted accent series cleanly above/below dot.
+        # - Final column: right-side direct labels (strictly preserving top-to-bottom value order).
+        min_ly = pad_t - 2.0
+        max_ly = pad_t + plot_h - 6.0
+        for col_idx in range(n_x):
+            all_dot_ys = [pts[col_idx][1] for pts, _, _, _ in series_pts if col_idx < len(pts)]
+            is_last = col_idx == n_x - 1
+            if is_last:
+                # Sort strictly top-to-bottom (smallest y first; highlight wins ties)
+                right_items: list[tuple[float, int, float, str, str]] = []
+                for pts, vals, color_tok, col in series_pts:
+                    if col_idx >= len(pts):
+                        continue
+                    px, py = pts[col_idx]
+                    prio = 0 if color_tok == "accent" else 1
+                    right_items.append((py, prio, px, self.value_fmt.format(vals[col_idx]), col))
+                right_items.sort(key=lambda item: (item[0], item[1]))
+
+                min_gap = 14.5
+                ys = [item[0] + 4.0 for item in right_items]
+                # Forward pass: push overlapping labels downward
+                for i in range(1, len(ys)):
+                    if ys[i] - ys[i - 1] < min_gap:
+                        ys[i] = ys[i - 1] + min_gap
+                # Backward pass: keep within plot bottom bound
+                if ys and ys[-1] > max_ly:
+                    ys[-1] = max_ly
+                    for i in range(len(ys) - 2, -1, -1):
+                        if ys[i + 1] - ys[i] < min_gap:
+                            ys[i] = ys[i + 1] - min_gap
+
+                for (_py, _prio, px, lbl_text, col), ly in zip(right_items, ys, strict=False):
+                    ly = max(min_ly, min(max_ly, ly))
                     parts.append(
-                        f'<text x="{_fmt(px)}" y="{_fmt(py - 10)}" text-anchor="middle" '
+                        f'<text x="{_fmt(px + 10.0)}" y="{_fmt(ly)}" text-anchor="start" '
                         f'font-family="{FONT_MONO}" font-size="10.8" font-weight="600" '
-                        f'fill="{col}">{_esc(self.value_fmt.format(vals[idx]))}</text>'
+                        f'fill="{col}">{_esc(lbl_text)}</text>'
                     )
+                continue
+
+            for pts, vals, color_tok, col in series_pts:
+                if col_idx >= len(pts) or color_tok != "accent":
+                    continue
+                px, py = pts[col_idx]
+                lbl_text = self.value_fmt.format(vals[col_idx])
+                ly = py - 11.0
+                if ly < min_ly or any(abs((ly - 4.0) - dy) < 12.0 for dy in all_dot_ys if abs(dy - py) > 1.0):
+                    alt = py + 18.0
+                    if alt <= max_ly:
+                        ly = alt
+                parts.append(
+                    f'<text x="{_fmt(px)}" y="{_fmt(ly)}" text-anchor="middle" '
+                    f'font-family="{FONT_MONO}" font-size="10.8" font-weight="600" '
+                    f'fill="{col}">{_esc(lbl_text)}</text>'
+                )
 
         if self.footnote:
             parts.append(

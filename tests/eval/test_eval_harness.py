@@ -238,6 +238,11 @@ async def test_citeme_qasper_and_scholarqa_3way_suites_and_charts(tmp_path: Path
     assert qasper_report.summaries["ajisai_agent"].metrics["traceability"] == 1.0
     assert qasper_report.summaries["naive_rag"].metrics["traceability"] == 0.0
 
+    # Rendering the same answer with long titles and page numbers must not lower body F1.
+    agent_case = next(case for case in qasper_report.cases if case.arm == "ajisai_agent")
+    assert agent_case.metrics["answer_f1"] > agent_case.metrics["answer_f1_with_citations"]
+    assert agent_case.details["answer_body"] != agent_case.details["answer_with_citations"]
+
     # 3. ScholarQA-CS + ALCE: Ajisai achieves verified anchor attribution vs ungrounded naive_rag
     sqa_cases, sqa_src = load_scholarqa_cases(use_sample=True, limit=1)
     sqa_report = await run_scholarqa_benchmark(
@@ -260,3 +265,60 @@ async def test_citeme_qasper_and_scholarqa_3way_suites_and_charts(tmp_path: Path
         paths = render_suite_charts(rep, out_dir=fig_dir, theme="print", export_png=True, dpi=144)
         assert any(p.suffix == ".svg" and p.exists() for p in paths)
         assert any(p.suffix == ".png" and p.exists() for p in paths)
+
+
+def test_proxy_outage_does_not_publish_fallback_scores(tmp_path, monkeypatch):
+    """A lost model connection must not silently produce a successful keyword-only run."""
+    import json
+
+    from typer.testing import CliRunner
+
+    from eval import run
+
+    class OfflineProxy(OfflineEvalLLM):
+        async def structured_output(self, *args, **kwargs):
+            raise ConnectionError("HTTP 502")
+
+    monkeypatch.setattr(run, "create_llm_provider", lambda settings: OfflineProxy())
+    monkeypatch.setattr(run, "AcademicSearchAggregator", OfflineEvalSearch)
+    previous = tmp_path / "citeme.json"
+    previous.write_text("previous report")
+    figures = tmp_path / "figures"
+    result = CliRunner().invoke(
+        run.app,
+        [
+            "citeme", "--sample", "-n", "1", "--arms", "fixed_pipeline,ajisai_agent",
+            "-o", str(previous), "--plot-dir", str(figures),
+        ],
+    )
+    assert result.exit_code == 1
+    assert previous.read_text() == "previous report"
+    assert not figures.exists()
+    diagnostic, = tmp_path.glob("*.failed.json")
+    cases = json.loads(diagnostic.read_text())["cases"]
+    assert len(cases) == 2
+    assert all(not case["completed"] and "502" in case["error"] for case in cases)
+
+
+def test_flat_citations_preserve_numeric_intervals() -> None:
+    from eval.runners import _CHUNK_CITE_RE
+
+    text = "Range [0, 1] [Chunks 2–3, 5] [Chunk 1] [2]"
+    assert _CHUNK_CITE_RE.sub("", text).strip() == "Range [0, 1]"
+
+
+async def test_citeme_arxiv_outage_is_not_a_retrieval_miss() -> None:
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    from eval.runners import run_citeme_naive_rag
+
+    search = AsyncMock(spec=AcademicSearchAggregator)
+    search.search.return_value = ([], ["arxiv: ReadTimeout"])
+    with pytest.raises(RuntimeError, match="ReadTimeout"):
+        await run_citeme_naive_rag(excerpt="citation retrieval", search=search)
+    search.search.return_value = ([], [])
+    miss = await run_citeme_naive_rag(excerpt="citation retrieval", search=search)
+    assert not miss.ranked_papers
+    assert miss.successful_tool_calls == 1

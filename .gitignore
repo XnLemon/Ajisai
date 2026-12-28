@@ -17,6 +17,7 @@ build/
 data/
 eval/.cache/
 eval/results/
+eval/figures/
 
 # OS & Editors
 .DS_Store

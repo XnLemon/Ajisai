@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import re
+import time
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -50,13 +51,41 @@ def _reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) 
 
 
 class ArxivClient:
-    """Async arXiv Atom API client."""
+    """Async arXiv Atom API client with polite rate limiting and 429/503 retry."""
 
     BASE_URL = "https://export.arxiv.org/api/query"
+    _pace_lock: asyncio.Lock | None = None
+    _last_request_at: float = 0.0
 
-    def __init__(self, *, timeout: float = 20.0, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = 20.0,
+        http_client: httpx.AsyncClient | None = None,
+        min_interval_seconds: float | None = None,
+        max_retries: int = 2,
+    ) -> None:
         self._timeout = timeout
         self._http_client = http_client
+        # Respect arXiv's 3-second spacing policy on real network calls; keep injected test clients instant.
+        if min_interval_seconds is None:
+            self._min_interval = 0.0 if http_client is not None else 3.1
+        else:
+            self._min_interval = max(0.0, min_interval_seconds)
+        self._max_retries = max(0, max_retries)
+
+    @classmethod
+    async def _pace_request(cls, min_interval: float) -> None:
+        if min_interval <= 0:
+            return
+        if cls._pace_lock is None:
+            cls._pace_lock = asyncio.Lock()
+        async with cls._pace_lock:
+            now = time.monotonic()
+            wait = min_interval - (now - cls._last_request_at)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            cls._last_request_at = time.monotonic()
 
     async def search(self, query: str, *, max_results: int = 8) -> list[PaperRecord]:
         params = {
@@ -76,14 +105,30 @@ class ArxivClient:
         return records[0] if records else None
 
     async def _fetch_xml(self, params: dict[str, Any]) -> str:
-        if self._http_client is not None:
-            resp = await self._http_client.get(self.BASE_URL, params=params, timeout=self._timeout)
+        headers = {"User-Agent": "AjisaiResearchAgent/0.1 (+https://github.com/XnLemon/Ajisai)"}
+        for attempt in range(self._max_retries + 1):
+            await self._pace_request(self._min_interval)
+            if self._http_client is not None:
+                resp = await self._http_client.get(
+                    self.BASE_URL, params=params, headers=headers, timeout=self._timeout
+                )
+            else:
+                async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+                    resp = await client.get(self.BASE_URL, params=params, headers=headers)
+
+            if resp.status_code in {429, 503} and attempt < self._max_retries:
+                retry_after_raw = resp.headers.get("Retry-After", "").strip()
+                if retry_after_raw.isdigit():
+                    delay = float(retry_after_raw)
+                else:
+                    delay = self._min_interval * (attempt + 1)
+                if delay > 0:
+                    await asyncio.sleep(min(delay, 12.0))
+                continue
+
             resp.raise_for_status()
             return resp.text
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
-            resp = await client.get(self.BASE_URL, params=params)
-            resp.raise_for_status()
-            return resp.text
+        raise RuntimeError("arXiv request exhausted retries")
 
     @classmethod
     def _parse_feed(cls, xml_text: str) -> list[PaperRecord]:
@@ -437,7 +482,9 @@ class AcademicSearchAggregator:
         s2_client: SemanticScholarClient | None = None,
     ) -> None:
         self._settings = settings
-        self.arxiv = arxiv_client or ArxivClient(timeout=settings.search_timeout_seconds)
+        self.arxiv = arxiv_client or ArxivClient(
+            timeout=min(settings.search_timeout_seconds, settings.arxiv_timeout_seconds)
+        )
         self.openalex = openalex_client or OpenAlexClient(
             mailto=settings.openalex_mailto,
             timeout=settings.search_timeout_seconds,
@@ -471,8 +518,10 @@ class AcademicSearchAggregator:
                     return name, await self.s2.search(query, max_results=max_results), None
                 return name, [], f"Unknown provider: {name}"
             except Exception as exc:
-                logger.warning("Academic provider %s failed for query=%r: %s", name, query, exc)
-                return name, [], f"{name}: {exc}"
+                # HTTP timeouts often have an empty message. Preserve the failure type.
+                reason = str(exc) or type(exc).__name__
+                logger.warning("Academic provider %s failed for query=%r: %s", name, query, reason)
+                return name, [], f"{name}: {reason}"
 
         outcomes = await asyncio.gather(*(_call(p) for p in active))
         provider_lists: list[list[PaperRecord]] = []

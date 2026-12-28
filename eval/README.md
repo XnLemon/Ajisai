@@ -34,3 +34,10 @@ uv run python -m eval.run scholarqa --limit 15 --max-papers 3 --plot-dir eval/fi
 # 4) 从已保存的 JSON 结果单独重新出图（--theme print 导出纯白底 300-DPI 论文打印 PNG）
 uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures --theme print
 ```
+
+## 4. 复核与失败处理
+
+- 评测中，CiteME 的检索词生成、评估和排序，QASPER 的查询扩展，以及带证据的 ALCE 模型评判如抛出异常，结果会记录错误。CLI 对存在逐题错误的报告返回非零退出码，将诊断保存在输出目录的 `*.failed.json`，不会覆盖指定的正式报告或图表。外部文献源部分失效仍可降级，请保留运行日志并单独报告。
+- QASPER 自 v2 计分起，在展开参考文献标题前去除行内引用标记。新版 `answer_f1` 按回答正文计算，`answer_f1_with_citations` 保留原来的带引用计分，二者使用同一次生成。查看 `details.answer_body` 和 `details.answer_with_citations` 可复核。旧报告仅有带引用的 F1，不应直接跨版本比较。
+- `section_attribution` 衡量前五个检索片段的章节命中。扁平组没有章节元数据或结构化引用 ID，当前图中这两项的零值表示系统未提供这些能力。工具指标统计成功执行比例，不能据此判断模型选择是否正确。
+- ScholarQA 的 ALCE 风格评估使用同一模型默认担任评判，按报告和候选片段集合判断支持度，未逐条强制绑定主张与引用。没有原文锚点时无法据此比较归因质量。

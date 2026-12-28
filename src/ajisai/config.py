@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     openalex_mailto: str = ""
     semantic_scholar_api_key: str = ""
     search_timeout_seconds: float = 20.0
+    arxiv_timeout_seconds: float = 12.0
 
     # --- Agent execution limits ---
     max_replan_rounds: int = Field(default=3, ge=0, le=10)

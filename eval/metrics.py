@@ -138,7 +138,7 @@ async def evaluate_alce_grounding(
 
     - Anchor Verification Rate is deterministic (verified / total citations).
     - Citation Precision & Recall use LLM NLI entailment when `llm` is provided,
-      falling back to deterministic lexical grounding check for offline testing.
+      using lexical checks only when no judge or no evidence is available.
     """
     total_cit = len(citations)
     verified_cit = sum(1 for c in citations if c.verified)
@@ -149,52 +149,59 @@ async def evaluate_alce_grounding(
 
     verified_anchor_map = {a.source_id: a for a in anchors}
     if llm is not None and verified_anchor_map:
+        prioritized: list[SourceAnchor] = []
+        seen_sids: set[str] = set()
+        for c in citations:
+            if c.verified and c.source_id in verified_anchor_map and c.source_id not in seen_sids:
+                prioritized.append(verified_anchor_map[c.source_id])
+                seen_sids.add(c.source_id)
+        for sid, anchor in verified_anchor_map.items():
+            if sid not in seen_sids:
+                prioritized.append(anchor)
+                seen_sids.add(sid)
         evidence_lines = [
             f"[{a.source_id}] ({a.doc_title}, §{a.section_path}, p.{a.page_start}): {a.text[:600]}"
-            for a in list(verified_anchor_map.values())[:14]
+            for a in prioritized[:14]
         ]
-        try:
-            verdict = await llm.structured_output(
-                [
-                    ChatMessage(
-                        role="system",
-                        content=(
-                            "You are a strict ALCE citation attribution evaluator. "
-                            "Extract up to 8 key factual claims from the generated report. "
-                            "For each claim, check whether it includes an explicit citation (`has_citation`) "
-                            "and whether the provided verbatim source anchors genuinely entail/support the claim "
-                            "(`supported_by_anchors`). Never mark a claim supported if it contradicts or goes beyond the anchors."
-                        ),
+        verdict = await llm.structured_output(
+            [
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "You are a strict ALCE citation attribution evaluator. "
+                        "Extract up to 8 key factual claims from the generated report. "
+                        "For each claim, check whether it includes an explicit citation (`has_citation`) "
+                        "and whether the provided verbatim source anchors genuinely entail/support the claim "
+                        "(`supported_by_anchors`). Never mark a claim supported if it contradicts or goes beyond the anchors."
                     ),
-                    ChatMessage(
-                        role="user",
-                        content=(
-                            f"Generated Report:\n{report_text[:4000]}\n\n"
-                            f"Verified Source Anchors:\n" + "\n\n".join(evidence_lines)
-                        ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=(
+                        f"Generated Report:\n{report_text[:4000]}\n\n"
+                        f"Verified Source Anchors:\n" + "\n\n".join(evidence_lines)
                     ),
-                ],
-                ALCEJudgeOutput,
-                temperature=0.0,
-            )
-            claims = verdict.claims
-            total_claims = len(claims)
-            cited_claims = sum(1 for c in claims if c.has_citation)
-            supported_cited = sum(
-                1 for c in claims if c.has_citation and c.supported_by_anchors
-            )
-            precision = round(supported_cited / cited_claims, 4) if cited_claims > 0 else 0.0
-            recall = round(supported_cited / total_claims, 4) if total_claims > 0 else 0.0
-            return ALCEScores(
-                total_claims=total_claims,
-                cited_claims=cited_claims,
-                supported_claims=supported_cited,
-                citation_precision=precision,
-                citation_recall=recall,
-                anchor_verification_rate=verification_rate,
-            )
-        except Exception:
-            pass
+                ),
+            ],
+            ALCEJudgeOutput,
+            temperature=0.0,
+        )
+        claims = verdict.claims
+        total_claims = len(claims)
+        cited_claims = sum(1 for c in claims if c.has_citation)
+        supported_cited = sum(
+            1 for c in claims if c.has_citation and c.supported_by_anchors
+        )
+        precision = round(supported_cited / cited_claims, 4) if cited_claims > 0 else 0.0
+        recall = round(supported_cited / total_claims, 4) if total_claims > 0 else 0.0
+        return ALCEScores(
+            total_claims=total_claims,
+            cited_claims=cited_claims,
+            supported_claims=supported_cited,
+            citation_precision=precision,
+            citation_recall=recall,
+            anchor_verification_rate=verification_rate,
+        )
 
     # Deterministic fallback (offline / non-LLM mode)
     sentences = [

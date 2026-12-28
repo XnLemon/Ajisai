@@ -191,3 +191,20 @@ def test_rrf_ranking_prevents_offtopic_high_citation_hijack() -> None:
         provider_lists=[[relevant, offtopic], [relevant]],
     )
     assert merged[0].paper_id == "arxiv:2312.07559"
+
+
+@respx.mock
+async def test_arxiv_client_retries_on_http_429_rate_limit() -> None:
+    route = respx.get(ArxivClient.BASE_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "0"}),
+            httpx.Response(200, text=SAMPLE_ARXIV_XML),
+        ]
+    )
+    async with httpx.AsyncClient() as http_client:
+        client = ArxivClient(http_client=http_client, min_interval_seconds=0.0, max_retries=2)
+        papers = await client.search("autonomous research agents", max_results=3)
+
+    assert len(papers) == 1
+    assert papers[0].paper_id == "arxiv:2405.12345"
+    assert route.call_count == 2

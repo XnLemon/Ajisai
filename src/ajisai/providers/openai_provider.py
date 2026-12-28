@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import BaseModel, ValidationError
 
 from ajisai.prompts.provider import build_retry_prompt, build_schema_prompt
@@ -15,6 +16,17 @@ from ajisai.providers.base import ChatMessage, ChatResponse, ToolCall, ToolDefin
 T = TypeVar("T", bound=BaseModel)
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def _create_client(api_key: str, base_url: str, timeout: float) -> AsyncOpenAI:
+    # macOS can route even loopback traffic through a system HTTP proxy.
+    local = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+    return AsyncOpenAI(
+        api_key=api_key or "not-set",
+        base_url=base_url,
+        timeout=timeout,
+        http_client=DefaultAsyncHttpxClient(trust_env=False) if local else None,
+    )
 
 
 def _extract_json_blob(text: str) -> str:
@@ -45,11 +57,7 @@ class OpenAILLMProvider:
     ) -> None:
         self._model = model
         self._default_temperature = default_temperature
-        self._client = client or AsyncOpenAI(
-            api_key=api_key or "not-set",
-            base_url=base_url,
-            timeout=timeout,
-        )
+        self._client = client or _create_client(api_key, base_url, timeout)
 
     @property
     def model_name(self) -> str:
@@ -176,11 +184,7 @@ class OpenAIEmbeddingProvider:
         client: AsyncOpenAI | None = None,
     ) -> None:
         self._model = model
-        self._client = client or AsyncOpenAI(
-            api_key=api_key or "not-set",
-            base_url=base_url,
-            timeout=timeout,
-        )
+        self._client = client or _create_client(api_key, base_url, timeout)
 
     @property
     def model_name(self) -> str:

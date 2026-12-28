@@ -75,6 +75,25 @@ def _save_report(report: SuiteReport, output: Path | None) -> Path:
     return output
 
 
+def _publish(report: SuiteReport, output: Path | None, plot_dir: Path | None) -> None:
+    # A failed API call is not a measured zero. Keep diagnostics away from prior results.
+    errors = [case for case in report.cases if case.error is not None]
+    if errors:
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+        directory = output.parent if output else Path("eval/results")
+        _save_report(report, directory / f"{report.suite}_{stamp}.failed.json")
+        console.print(
+            f"{len(errors)} case errors. Skipping summary and charts. "
+            f"First error: {errors[0].case_id} ({errors[0].arm})", style="red"
+        )
+        raise typer.Exit(code=1)
+    _print_summary(report)
+    _save_report(report, output)
+    if plot_dir is not None:
+        paths = render_suite_charts(report, out_dir=plot_dir)
+        console.print(f"[green]Rendered charts:[/green] {', '.join(str(p) for p in paths)}")
+
+
 @app.command()
 def citeme(
     limit: int = typer.Option(30, "--limit", "-n", min=1, max=200),
@@ -101,11 +120,7 @@ def citeme(
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
-    _print_summary(report)
-    _save_report(report, output)
-    if plot_dir is not None:
-        paths = render_suite_charts(report, out_dir=plot_dir)
-        console.print(f"[green]Rendered charts:[/green] {', '.join(str(p) for p in paths)}")
+    _publish(report, output, plot_dir)
 
 
 @app.command()
@@ -133,11 +148,7 @@ def qasper(
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
-    _print_summary(report)
-    _save_report(report, output)
-    if plot_dir is not None:
-        paths = render_suite_charts(report, out_dir=plot_dir)
-        console.print(f"[green]Rendered charts:[/green] {', '.join(str(p) for p in paths)}")
+    _publish(report, output, plot_dir)
 
 
 @app.command()
@@ -169,11 +180,7 @@ def scholarqa(
             on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
         )
     )
-    _print_summary(report)
-    _save_report(report, output)
-    if plot_dir is not None:
-        paths = render_suite_charts(report, out_dir=plot_dir)
-        console.print(f"[green]Rendered charts:[/green] {', '.join(str(p) for p in paths)}")
+    _publish(report, output, plot_dir)
 
 
 @app.command()

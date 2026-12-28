@@ -55,7 +55,9 @@ async def run_qasper_benchmark(
                     rec_scores = evidence_recall_at_k(
                         outcome.recalled_anchors, case.gold_evidences, ks=(1, 3, 5)
                     )
-                    ans_f1 = best_token_f1(outcome.answer_text, case.gold_answers)
+                    # Keep the same prediction for both scores so citation verbosity is measurable.
+                    body = outcome.answer_body if outcome.answer_body is not None else outcome.answer_text
+                    ans_f1 = best_token_f1(body, case.gold_answers)
                     total_c = len(outcome.citations)
                     verified_c = sum(1 for c in outcome.citations if c.verified)
                     trace_rate = round(verified_c / total_c, 4) if total_c > 0 else 0.0
@@ -74,12 +76,13 @@ async def run_qasper_benchmark(
                         **rec_scores,
                         "section_attribution": sec_hit,
                         "answer_f1": ans_f1,
+                        "answer_f1_with_citations": best_token_f1(outcome.answer_text, case.gold_answers),
                         "traceability": trace_rate,
                     }
                     res = CaseResult(
                         case_id=case.case_id,
                         arm=arm,
-                        completed=bool(outcome.answer_text.strip()),
+                        completed=bool(body.strip()),
                         metrics=metrics,
                         duration_ms=outcome.duration_ms,
                         tool_calls=outcome.tool_calls,
@@ -87,6 +90,8 @@ async def run_qasper_benchmark(
                         replan_count=outcome.replan_count,
                         details={
                             "paper_title": case.paper_title,
+                            "answer_body": body,
+                            "answer_with_citations": outcome.answer_text,
                             "recalled_sections": [a.section_path for a in outcome.recalled_anchors],
                             "gold_sections": case.gold_sections,
                         },
@@ -102,6 +107,7 @@ async def run_qasper_benchmark(
                             "recall@5": 0.0,
                             "section_attribution": 0.0,
                             "answer_f1": 0.0,
+                            "answer_f1_with_citations": 0.0,
                             "traceability": 0.0,
                         },
                         error=str(exc),
@@ -111,6 +117,7 @@ async def run_qasper_benchmark(
 
     return SuiteReport(
         suite="qasper",
+        metadata={"answer_f1": "answer body excluding inline citation markers (v2)"},
         dataset_source=dataset_source,
         model_name=llm.model_name,
         arms=arms,
