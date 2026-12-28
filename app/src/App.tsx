@@ -152,6 +152,7 @@ export default function App() {
   const [magpieBannerDismissed, setMagpieBannerDismissed] = useState(false);
 
   const streamCleanupRef = useRef<(() => void) | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
   const demoCancelRef = useRef(false);
   const demoPdfBlobRef = useRef<string | null>(null);
 
@@ -184,7 +185,58 @@ export default function App() {
       streamCleanupRef.current();
       streamCleanupRef.current = null;
     }
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
   }, []);
+
+  const startRunPolling = useCallback(
+    (projectId: string, runId: string, turnId: string) => {
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+      }
+      setIsRunning(true);
+      const tick = async () => {
+        try {
+          const [freshRun, freshEvents] = await Promise.all([
+            api.getRun(runId),
+            api.getRunTrace(runId),
+          ]);
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.turn_id === turnId
+                ? {
+                    ...t,
+                    run: freshRun,
+                    events: freshEvents,
+                    status: freshRun.status,
+                    error: freshRun.error,
+                  }
+                : t,
+            ),
+          );
+          setRuns((prev) => prev.map((r) => (r.run_id === freshRun.run_id ? freshRun : r)));
+          if (freshRun.status !== "running") {
+            if (pollTimerRef.current !== null) {
+              window.clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            setIsRunning(false);
+            void api
+              .listPapers(projectId)
+              .then((updatedPapers) => setPapers(updatedPapers))
+              .catch(() => {});
+          }
+        } catch {
+          // keep polling softly on transient network blips
+        }
+      };
+      void tick();
+      pollTimerRef.current = window.setInterval(() => void tick(), 3000);
+    },
+    [api],
+  );
 
   const activateDemoMode = useCallback(() => {
     stopActiveStream();
@@ -575,6 +627,9 @@ export default function App() {
           error: freshRun.error,
         },
       ]);
+      if (freshRun.status === "running") {
+        startRunPolling(freshRun.project_id, freshRun.run_id, freshRun.run_id);
+      }
     } catch {
       // keep initial run snapshot
     }
@@ -706,14 +761,12 @@ export default function App() {
           }
         },
         () => {
-          setIsRunning(false);
-          setTurns((prev) =>
-            prev.map((t) =>
-              t.turn_id === turnId
-                ? { ...t, status: "failed", error: "连接已中断，请点击左侧对话记录重新同步。" }
-                : t,
-            ),
-          );
+          // Seamless fallback to polling on transient SSE disconnect (e.g. long-running runs)
+          if (streamCleanupRef.current) {
+            streamCleanupRef.current();
+            streamCleanupRef.current = null;
+          }
+          startRunPolling(projectId, initialRun.run_id, turnId);
         },
       );
     } catch (err) {

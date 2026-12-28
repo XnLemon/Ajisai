@@ -81,6 +81,7 @@ interface InspectorDrawerProps {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  inspect_user_draft: "检查草稿",
   search_papers: "学术检索",
   get_paper_details: "获取详情",
   download_and_ingest_paper: "解析与入库",

@@ -364,8 +364,8 @@ export function ChatStage({
                         </button>
                       </div>
 
-                      {/* Summary prose */}
-                      {turn.run && (
+                      {/* Summary prose (only once run has finished) */}
+                      {!turnRunning && turn.run && (
                         <p className="max-w-[68ch] text-[14.5px] leading-[1.75] text-ink">
                           {turn.run.rewrite?.summary ||
                             turn.run.augment?.summary ||
