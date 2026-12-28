@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -146,6 +147,34 @@ def create_app(
     ) -> dict[str, Any]:
         papers = await svc.local_index.list_papers(project_id, ingested_only=ingested_only)
         return {"papers": [p.model_dump(mode="json") for p in papers]}
+
+    @app.get("/v1/projects/{project_id}/paper-file/{paper_id:path}")
+    async def get_paper_file(project_id: str, paper_id: str) -> FileResponse:
+        paper = await svc.local_index.get_paper(project_id, paper_id)
+        if paper is None or not paper.local_pdf_path or not Path(paper.local_pdf_path).is_file():
+            raise HTTPException(status_code=404, detail="Local PDF file not available")
+        return FileResponse(
+            paper.local_pdf_path,
+            media_type="application/pdf",
+            content_disposition_type="inline",
+        )
+
+    @app.get("/v1/projects/{project_id}/draft-file/{draft_id}")
+    async def get_draft_file(project_id: str, draft_id: str) -> FileResponse:
+        draft = await svc.local_index.get_draft(draft_id)
+        if (
+            draft is None
+            or draft.project_id != project_id
+            or not draft.source_path
+            or not Path(draft.source_path).is_file()
+            or Path(draft.source_path).suffix.lower() != ".pdf"
+        ):
+            raise HTTPException(status_code=404, detail="Local PDF file not available")
+        return FileResponse(
+            draft.source_path,
+            media_type="application/pdf",
+            content_disposition_type="inline",
+        )
 
     @app.post("/v1/projects/{project_id}/papers/search")
     async def search_papers(project_id: str, req: DirectSearchRequest) -> dict[str, Any]:

@@ -8,6 +8,7 @@ import {
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar.tsx";
 import { AjisaiApiClient, subscribeRunEvents } from "./lib/api.ts";
 import {
+  createDemoPdfBlobUrl,
   DEMO_DRAFT,
   DEMO_PAPERS,
   DEMO_PROJECT,
@@ -77,6 +78,24 @@ export default function App() {
 
   const streamCleanupRef = useRef<(() => void) | null>(null);
   const demoCancelRef = useRef(false);
+  const demoPdfBlobRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (demoPdfBlobRef.current) {
+        URL.revokeObjectURL(demoPdfBlobRef.current);
+        demoPdfBlobRef.current = null;
+      }
+    };
+  }, []);
+
+  const setDemoPdfUrl = useCallback((url: string) => {
+    if (demoPdfBlobRef.current) {
+      URL.revokeObjectURL(demoPdfBlobRef.current);
+    }
+    demoPdfBlobRef.current = url;
+    return url;
+  }, []);
 
   const activeDraft = drafts.find((d) => d.draft_id === activeDraftId) ?? null;
   const inspectedTurn =
@@ -602,13 +621,140 @@ export default function App() {
   };
 
   const handleOpenCitation = (citation: ResolvedCitation) => {
-    setInspector({ mode: "citation", citation });
+    setInspector((prev) => ({
+      mode: "citation",
+      citation,
+      pdfTarget: prev?.pdfTarget,
+      turnId: prev?.turnId ?? null,
+    }));
+  };
+
+  const handlePreviewPaperPdf = (paper: PaperRecord, page = 1) => {
+    if (demoMode) {
+      const url = setDemoPdfUrl(
+        createDemoPdfBlobUrl(
+          paper.title,
+          `${paper.venue ?? paper.source_provider}${paper.year ? ` · ${paper.year}` : ""}`,
+          paper.abstract || "Demo preview PDF content.",
+          page,
+        ),
+      );
+      setInspector((prev) => ({
+        ...prev,
+        mode: "pdf",
+        pdfTarget: {
+          title: paper.title,
+          url,
+          page,
+          subtitle: "演示模式 PDF 预览（连接本地后端可预览真实原文件）",
+          externalUrl: paper.pdf_url ?? paper.url,
+        },
+      }));
+      return;
+    }
+
+    if (activeProjectId && paper.local_pdf_path) {
+      const url = api.getPaperFileUrl(activeProjectId, paper.paper_id, page);
+      setInspector((prev) => ({
+        ...prev,
+        mode: "pdf",
+        pdfTarget: {
+          title: paper.title,
+          url,
+          page,
+          subtitle: `${paper.source_provider} · 本地 PDF`,
+          externalUrl: paper.pdf_url ?? paper.url,
+        },
+      }));
+      return;
+    }
+
+    if (paper.pdf_url) {
+      setInspector((prev) => ({
+        ...prev,
+        mode: "pdf",
+        pdfTarget: {
+          title: paper.title,
+          url: paper.pdf_url!,
+          page,
+          subtitle: `${paper.source_provider} · 在线 PDF`,
+          externalUrl: paper.pdf_url,
+        },
+      }));
+    }
+  };
+
+  const handlePreviewDraftPdf = (draft: DraftDocument, page = 1) => {
+    if (!activeProjectId || !draft.source_path) return;
+    const url = demoMode
+      ? setDemoPdfUrl(createDemoPdfBlobUrl(draft.title, "Manuscript Draft", draft.raw_text, page))
+      : api.getDraftFileUrl(activeProjectId, draft.draft_id, page);
+    setInspector((prev) => ({
+      ...prev,
+      mode: "pdf",
+      pdfTarget: {
+        title: draft.title,
+        url,
+        page,
+        subtitle: demoMode ? "演示模式草稿预览" : "本地草稿 PDF",
+        externalUrl: null,
+      },
+    }));
+  };
+
+  const handlePreviewCitationPdf = (citation: ResolvedCitation) => {
+    const matchedPaper = papers.find(
+      (p) => p.paper_id === citation.doc_id || p.title === citation.doc_title,
+    );
+    if (matchedPaper) {
+      handlePreviewPaperPdf(matchedPaper, citation.page_start);
+      return;
+    }
+    if (activeDraft && (activeDraft.draft_id === citation.doc_id || activeDraft.title === citation.doc_title)) {
+      handlePreviewDraftPdf(activeDraft, citation.page_start);
+      return;
+    }
+    if (demoMode) {
+      const url = setDemoPdfUrl(
+        createDemoPdfBlobUrl(
+          citation.doc_title,
+          `§ ${citation.section_path} · p.${citation.page_start}`,
+          citation.excerpt,
+          citation.page_start,
+        ),
+      );
+      setInspector((prev) => ({
+        ...prev,
+        mode: "pdf",
+        pdfTarget: {
+          title: citation.doc_title,
+          url,
+          page: citation.page_start,
+          subtitle: `§ ${citation.section_path} · 演示锚点`,
+          externalUrl: null,
+        },
+      }));
+    }
+  };
+
+  const handleChangePdfPage = (page: number) => {
+    setInspector((prev) => {
+      if (!prev?.pdfTarget) return prev;
+      return {
+        ...prev,
+        pdfTarget: {
+          ...prev.pdfTarget,
+          page,
+        },
+      };
+    });
   };
 
   const handleChangeInspectorMode = (mode: InspectorMode, showImport = false) => {
     setInspector((prev) => ({
       mode,
       citation: prev?.citation,
+      pdfTarget: prev?.pdfTarget,
       showImport,
       highlightSection: prev?.highlightSection ?? null,
       turnId: prev?.turnId ?? null,
@@ -710,6 +856,11 @@ export default function App() {
           onSaveRevisedDraft={handleSaveRevisedDraft}
           onSearchPapers={handleSearchPapers}
           onIngestPaper={handleIngestPaper}
+          onPreviewPaperPdf={handlePreviewPaperPdf}
+          onPreviewDraftPdf={handlePreviewDraftPdf}
+          onPreviewCitationPdf={handlePreviewCitationPdf}
+          onChangePdfPage={handleChangePdfPage}
+          demoMode={demoMode}
         />
       )}
     </div>

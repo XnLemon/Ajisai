@@ -209,6 +209,7 @@ export interface PaperRecord {
   pdf_url: string | null;
   citation_count: number | null;
   source_provider: string;
+  local_pdf_path: string | null;
   ingested: boolean;
   anchor_count: number;
 }

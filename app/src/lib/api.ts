@@ -180,6 +180,16 @@ export class AjisaiApiClient {
       },
     );
   }
+
+  getPaperFileUrl(projectId: string, paperId: string, page?: number): string {
+    const hash = page && page > 0 ? `#page=${page}` : "";
+    return `${this.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/paper-file/${encodeURIComponent(paperId)}${hash}`;
+  }
+
+  getDraftFileUrl(projectId: string, draftId: string, page?: number): string {
+    const hash = page && page > 0 ? `#page=${page}` : "";
+    return `${this.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/draft-file/${encodeURIComponent(draftId)}${hash}`;
+  }
 }
 
 export function subscribeRunEvents(

@@ -361,3 +361,50 @@ async def test_e2e_autonomous_replan_and_paper_workflows_via_fastapi(tmp_path: P
         trace_types = [e["event_type"] for e in trace_resp.json()["events"]]
         assert trace_types[0] == "run_started"
         assert trace_types[-1] == "run_completed"
+
+        # 9. Inline PDF preview endpoints for drafts and workspace papers
+        md_pdf_resp = await client.get(f"/v1/projects/{project_id}/draft-file/{draft_id}")
+        assert md_pdf_resp.status_code == 404
+
+        pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+        sample_pdf = tmp_path / "sample.pdf"
+        sample_pdf.write_bytes(pdf_bytes)
+
+        await store.upsert_paper(
+            project_id,
+            PaperRecord(
+                paper_id="local:pdf_test_1",
+                title="Sample Local Paper",
+                source_provider="local",
+                local_pdf_path=str(sample_pdf),
+                ingested=True,
+            ),
+        )
+        paper_file_resp = await client.get(
+            f"/v1/projects/{project_id}/paper-file/local:pdf_test_1"
+        )
+        assert paper_file_resp.status_code == 200
+        assert paper_file_resp.headers["content-type"].startswith("application/pdf")
+        assert paper_file_resp.content.startswith(b"%PDF-1.4")
+
+        missing_paper_file = await client.get(
+            f"/v1/projects/{project_id}/paper-file/local:missing"
+        )
+        assert missing_paper_file.status_code == 404
+
+        from ajisai.models.domain import DraftDocument
+
+        pdf_draft = DraftDocument(
+            draft_id="draft_pdf_1",
+            project_id=project_id,
+            title="PDF Draft",
+            source_path=str(sample_pdf),
+            format="pdf",
+            raw_text="Sample PDF text",
+        )
+        await store.save_draft(pdf_draft)
+        draft_file_resp = await client.get(
+            f"/v1/projects/{project_id}/draft-file/draft_pdf_1"
+        )
+        assert draft_file_resp.status_code == 200
+        assert draft_file_resp.headers["content-type"].startswith("application/pdf")

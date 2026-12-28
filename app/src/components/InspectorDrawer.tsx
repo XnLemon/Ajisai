@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Download,
+  ExternalLink,
+  FileText,
   FileUp,
   Loader2,
   Save,
@@ -11,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { isTauriRuntime, pickLocalPaperFile } from "../lib/tauri.ts";
+import { PdfCanvasViewer } from "./PdfCanvasViewer.tsx";
 import type {
   DraftDocument,
   IngestSyncResult,
@@ -21,11 +24,20 @@ import type {
   TraceEvent,
 } from "../types/ajisai.ts";
 
-export type InspectorMode = "paper" | "papers" | "thinking" | "compare" | "citation";
+export type InspectorMode = "paper" | "papers" | "pdf" | "thinking" | "compare" | "citation";
+
+export interface PdfPreviewTarget {
+  title: string;
+  url: string;
+  page?: number;
+  subtitle?: string;
+  externalUrl?: string | null;
+}
 
 export interface InspectorState {
   mode: InspectorMode;
   citation?: ResolvedCitation;
+  pdfTarget?: PdfPreviewTarget;
   showImport?: boolean;
   highlightSection?: string | null;
   turnId?: string | null;
@@ -58,6 +70,11 @@ interface InspectorDrawerProps {
   onSaveRevisedDraft: () => Promise<void>;
   onSearchPapers: (query: string) => Promise<PaperRecord[]>;
   onIngestPaper: (paperId: string) => Promise<void>;
+  onPreviewPaperPdf: (paper: PaperRecord, page?: number) => void;
+  onPreviewDraftPdf: (draft: DraftDocument, page?: number) => void;
+  onPreviewCitationPdf: (citation: ResolvedCitation) => void;
+  onChangePdfPage: (page: number) => void;
+  demoMode: boolean;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -96,6 +113,11 @@ export function InspectorDrawer({
   onSaveRevisedDraft,
   onSearchPapers,
   onIngestPaper,
+  onPreviewPaperPdf,
+  onPreviewDraftPdf,
+  onPreviewCitationPdf,
+  onChangePdfPage,
+  demoMode,
 }: InspectorDrawerProps) {
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteTitle, setPasteTitle] = useState("");
@@ -106,6 +128,15 @@ export function InspectorDrawer({
   const [isSearching, setIsSearching] = useState(false);
   const [ingestingId, setIngestingId] = useState<string | null>(null);
   const [paperError, setPaperError] = useState<string | null>(null);
+  const [pageInput, setPageInput] = useState<string>(
+    String(state.pdfTarget?.page && state.pdfTarget.page > 0 ? state.pdfTarget.page : 1),
+  );
+
+  useEffect(() => {
+    setPageInput(
+      String(state.pdfTarget?.page && state.pdfTarget.page > 0 ? state.pdfTarget.page : 1),
+    );
+  }, [state.pdfTarget?.url, state.pdfTarget?.page]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -123,6 +154,7 @@ export function InspectorDrawer({
   const tabs: Array<{ id: InspectorMode; label: string; show: boolean }> = [
     { id: "paper", label: "论文", show: true },
     { id: "papers", label: "文献", show: true },
+    { id: "pdf", label: "PDF", show: Boolean(state.pdfTarget) },
     { id: "thinking", label: "思考", show: traceEvents.length > 0 },
     { id: "compare", label: "对比", show: (run?.compare?.rows.length ?? 0) > 0 },
     { id: "citation", label: "引用", show: Boolean(state.citation) },
@@ -205,8 +237,17 @@ export function InspectorDrawer({
 
   const visiblePapers = searchResults ?? papers;
 
+  const isPdfView = state.mode === "pdf" && Boolean(state.pdfTarget);
+  const pdfBaseUrl = state.pdfTarget ? state.pdfTarget.url.split("#")[0] : "";
+  const pdfCurrentPage =
+    state.pdfTarget?.page && state.pdfTarget.page > 0 ? state.pdfTarget.page : 1;
+
   return (
-    <aside className="flex h-full w-[440px] max-w-[46vw] shrink-0 flex-col border-l border-[#E7E2D8] bg-white">
+    <aside
+      className={`flex h-full shrink-0 flex-col border-l border-[#E7E2D8] bg-white transition-[width] duration-150 ${
+        isPdfView ? "w-[560px] max-w-[54vw]" : "w-[440px] max-w-[46vw]"
+      }`}
+    >
       {/* Header tabs */}
       <div className="flex items-center justify-between border-b border-[#E7E2D8] px-4 py-2.5">
         <div role="tablist" className="flex items-center gap-1">
@@ -243,7 +284,62 @@ export function InspectorDrawer({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto px-5 py-5">
+      <div className={`flex-1 ${isPdfView ? "flex min-h-0 flex-col overflow-hidden" : "overflow-y-auto px-5 py-5"}`}>
+        {/* EMBEDDED PDF PREVIEW */}
+        {isPdfView && state.pdfTarget && (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="flex items-center justify-between gap-2 border-b border-[#E7E2D8] bg-[#FAF8F4] px-4 py-2.5">
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-semibold text-[#1C1917]">
+                  {state.pdfTarget.title}
+                </div>
+                {state.pdfTarget.subtitle && (
+                  <div className="truncate text-[11px] text-[#8A837A]">
+                    {state.pdfTarget.subtitle}
+                  </div>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = Number.parseInt(pageInput, 10);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      onChangePdfPage(parsed);
+                    }
+                  }}
+                  className="flex items-center gap-1 rounded-md border border-[#E7E2D8] bg-white px-2 py-0.5 text-[11.5px] text-[#57534E]"
+                >
+                  <span className="font-mono-meta text-[#8A837A]">p.</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={pageInput}
+                    onChange={(e) => setPageInput(e.target.value)}
+                    className="font-mono-meta w-9 bg-transparent text-center text-[#1C1917] outline-none"
+                    aria-label="跳转页码"
+                  />
+                </form>
+                {state.pdfTarget.externalUrl && (
+                  <a
+                    href={state.pdfTarget.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#E7E2D8] bg-white px-2 py-1 text-[11.5px] text-[#57534E] transition hover:border-[#1C1917]/30 hover:text-[#1C1917]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    外部打开
+                  </a>
+                )}
+              </div>
+            </div>
+            <PdfCanvasViewer
+              url={pdfBaseUrl}
+              page={pdfCurrentPage}
+              onPageChange={onChangePdfPage}
+            />
+          </div>
+        )}
         {/* PAPER VIEW */}
         {state.mode === "paper" && (
           <>
@@ -356,13 +452,25 @@ export function InspectorDrawer({
                       </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onChangeMode("paper", true)}
-                    className="shrink-0 text-[12px] text-[#8A837A] hover:text-[#1C1917]"
-                  >
-                    更换
-                  </button>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    {draft.format === "pdf" && draft.source_path && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewDraftPdf(draft, 1)}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#1C1917] underline decoration-[#E7E2D8] underline-offset-4 hover:decoration-[#E5A00D]"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        原 PDF
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onChangeMode("paper", true)}
+                      className="shrink-0 text-[12px] text-[#8A837A] hover:text-[#1C1917]"
+                    >
+                      更换
+                    </button>
+                  </div>
                 </div>
 
                 {/* Accepted edits action bar */}
@@ -575,6 +683,29 @@ export function InspectorDrawer({
                       {paper.abstract}
                     </p>
                   )}
+                  <div className="flex items-center gap-3 pt-0.5 text-[11.5px]">
+                    {(demoMode || paper.local_pdf_path || paper.pdf_url) && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewPaperPdf(paper, 1)}
+                        className="inline-flex items-center gap-1 font-medium text-[#1C1917] underline decoration-[#E7E2D8] underline-offset-4 transition hover:decoration-[#E5A00D]"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[#57534E]" />
+                        {paper.local_pdf_path || demoMode ? "预览 PDF" : "在线 PDF"}
+                      </button>
+                    )}
+                    {paper.url && (
+                      <a
+                        href={paper.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[#8A837A] transition hover:text-[#1C1917]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        主页
+                      </a>
+                    )}
+                  </div>
                 </article>
               ))}
             </div>
@@ -794,6 +925,15 @@ export function InspectorDrawer({
             <div className="font-mono-meta break-all text-[11px] text-[#8A837A]">
               {state.citation.source_id}
             </div>
+
+            <button
+              type="button"
+              onClick={() => onPreviewCitationPdf(state.citation!)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C1917] px-3 py-1.5 text-[12px] font-medium text-[#FAF8F4] transition hover:bg-[#35302C]"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              在原 PDF 中定位（p.{state.citation.page_start}）
+            </button>
           </div>
         )}
       </div>

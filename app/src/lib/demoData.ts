@@ -130,6 +130,7 @@ export const DEMO_PAPERS: PaperRecord[] = [
     pdf_url: "https://arxiv.org/pdf/2310.11511",
     citation_count: 1420,
     source_provider: "arxiv",
+    local_pdf_path: null,
     ingested: true,
     anchor_count: 14,
   },
@@ -145,6 +146,7 @@ export const DEMO_PAPERS: PaperRecord[] = [
     pdf_url: "https://arxiv.org/pdf/2305.14627",
     citation_count: 780,
     source_provider: "openalex",
+    local_pdf_path: null,
     ingested: true,
     anchor_count: 11,
   },
@@ -160,6 +162,7 @@ export const DEMO_PAPERS: PaperRecord[] = [
     pdf_url: "https://arxiv.org/pdf/2407.12861",
     citation_count: 95,
     source_provider: "openalex",
+    local_pdf_path: null,
     ingested: true,
     anchor_count: 9,
   },
@@ -179,6 +182,7 @@ export function searchDemoPapers(query: string): PaperRecord[] {
     pdf_url: "https://arxiv.org/pdf/2210.03629",
     citation_count: 3900,
     source_provider: "semantic_scholar",
+    local_pdf_path: null,
     ingested: false,
     anchor_count: 0,
   };
@@ -209,6 +213,105 @@ export function mergeDraftWithEdits(
     parts.push(`${headingPrefix} ${sec.title}\n\n${body}`);
   }
   return parts.join("\n\n") + "\n";
+}
+
+function pdfEscapeAscii(text: string): string {
+  return text
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)");
+}
+
+function wrapAsciiLine(text: string, width = 76): string[] {
+  const clean = text.replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const words = clean.split(" ");
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= width) {
+      current += ` ${word}`;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/** Generate a tiny valid multi-page PDF Blob URL for offline Demo Mode preview. */
+export function createDemoPdfBlobUrl(
+  title: string,
+  subtitle: string,
+  bodyText: string,
+  highlightPage = 1,
+): string {
+  const pageLines = [
+    ["AJISAI DEMO PDF PREVIEW (Connect local backend for real PDF files)", ""],
+    ...wrapAsciiLine(title, 62).map((l) => [l, "title"]),
+    [subtitle, "meta"],
+    ["", ""],
+    ...wrapAsciiLine(bodyText, 76).map((l) => [l, "body"]),
+  ];
+
+  const makeStream = (pageNum: number) => {
+    const cmds = ["BT", "/F1 10 Tf", "50 755 Td"];
+    if (pageNum === 1) {
+      cmds.push(`(Page 1 — ${pdfEscapeAscii(subtitle)}) Tj`);
+      let y = 720;
+      for (const [line, kind] of pageLines) {
+        if (y < 70) break;
+        const size = kind === "title" ? 14 : kind === "meta" ? 10 : 10.5;
+        cmds.push("ET", "BT", `/F1 ${size} Tf`, `50 ${y} Td`, `(${pdfEscapeAscii(line)}) Tj`);
+        y -= kind === "title" ? 20 : 16;
+      }
+    } else {
+      cmds.push(`(Page ${pageNum} — Demo Continuation / Citation Anchor View) Tj`);
+      cmds.push("ET", "BT", "/F1 10.5 Tf", "50 715 Td");
+      cmds.push(`(${pdfEscapeAscii(title)}) Tj`);
+      cmds.push("0 -24 Td");
+      cmds.push(
+        "(In live mode, Ajisai streams the actual local PDF from FastAPI and jumps directly) Tj",
+      );
+      cmds.push("0 -16 Td");
+      cmds.push(`(to the exact cited page via #page=${highlightPage}.) Tj`);
+    }
+    cmds.push("ET");
+    return cmds.join("\n");
+  };
+
+  const s1 = makeStream(1);
+  const s2 = makeStream(2);
+
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    "6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `7 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n`,
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+
+  const blob = new Blob([pdf], { type: "application/pdf" });
+  return URL.createObjectURL(blob);
 }
 
 const DEMO_CITATIONS: ResolvedCitation[] = [
