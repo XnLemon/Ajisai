@@ -56,37 +56,42 @@ uv run python -m eval.run plot eval/results/scholarqa_*.json --out eval/figures 
 - `section_attribution` 衡量前五个检索片段的章节命中。扁平组没有章节元数据或结构化引用 ID，当前图中这两项的零值表示系统未提供这些能力。工具指标统计成功执行比例，不能据此判断模型选择是否正确。
 - ScholarQA 的 ALCE 风格评估使用同一模型默认担任评判，按报告和候选片段集合判断支持度，未逐条强制绑定主张与引用。没有原文锚点时无法据此比较归因质量。
 
-## 5. 最新四组配对评测（RFC 0001 Harness，`deepseek-flash`，2026-12-28）
+## 5. 最新四组配对评测（RFC 0001 Harness，2026-12-28 / 2026-12-29）
 
-通过可断点续跑的 [four_way_eval.py](benchmarks/four_way_eval.py) 统一计量 `naive_rag`、`fixed_pipeline`、`ajisai_agent_legacy`（Batch 8 证据链路）与 `ajisai_agent_now`（RFC 0001 原生工具调用 Harness，`find_evidence_mode="rank"`）。**QASPER (`qasper:v0.3-dev`) 全量 276 题已全部零错误完成**（四组均 `276/276`，`err=0`，共 1,104 条实测记录）；PeerQA 当前已完成 `n=20/210` 配对样本（已缓存，可随时 `--workers 4` 续跑补齐剩余 190 题）。
+通过可断点续跑的 [four_way_eval.py](benchmarks/four_way_eval.py) 与支持 `--suite` 的 arm-blind 盲评脚本 [judge_four_way.py](benchmarks/judge_four_way.py) 统一计量 `naive_rag`、`fixed_pipeline`、`ajisai_agent_legacy`（Batch 8 证据链路）与 `ajisai_agent_now`（RFC 0001 原生工具调用 Harness，`find_evidence_mode="rank"`）：
+
+- **QASPER (`qasper:v0.3-dev`, `deepseek-flash`)**：全量 `276/276` 零错误完成（1,104 条）+ 盲评零错误。
+- **PeerQA (`peerqa:v1.0-UKPLab/PeerQA`, `gpt-6-luna`)**：全量 `210` 题完成 `839/840`（仅 `#018` `Now` 抄错超长 hash-like `source_id`），配对交集 **`n=209`**（148 可答 + 61 不可答）+ **1,428/1,428 盲评零错误**。
 
 ### 复现与续跑命令
 
 ```sh
-# 1) 断点续跑（自动复用 eval/results/four_way/cache/ 中已完成题目，建议 workers=4 避免 429）
+# 1) 全量四组评测（按模型名独立缓存，推荐 workers=4）
 uv run python -m eval.benchmarks.four_way_eval --suite qasper --limit 276 --workers 4 \
   --output eval/results/four_way/qasper_full_276_deepseek_flash.json
 uv run python -m eval.benchmarks.four_way_eval --suite peerqa --limit 210 --workers 4 \
-  --output eval/results/four_way/peerqa_full_210_deepseek_flash.json
+  --output eval/results/four_way/peerqa_full_210_gpt-6-luna.json
 
 # 2) 离线导出严格配对交集 JSON
-uv run python -m eval.benchmarks.four_way_eval --suite qasper \
-  --paired-from eval/results/four_way/qasper_full_276_deepseek_flash.json \
-  --output eval/results/four_way/qasper_paired_full_deepseek_flash.json
+uv run python -m eval.benchmarks.four_way_eval --suite peerqa \
+  --paired-from eval/results/four_way/peerqa_full_210_gpt-6-luna.json \
+  --output eval/results/four_way/peerqa_paired_full_gpt-6-luna.json
 
-# 3) arm-blind LLM-as-a-Judge 盲评（支持断点续跑）
+# 3) arm-blind LLM-as-a-Judge 盲评（支持 --suite both|qasper|peerqa）
 uv run python -m eval.benchmarks.judge_four_way \
-  --qasper eval/results/four_way/qasper_paired_full_deepseek_flash.json \
-  --peerqa eval/results/four_way/peerqa_paired_20_deepseek_flash.json \
-  --workers 4 \
-  --output eval/results/four_way/judged_four_way_full_deepseek_flash.json
+  --suite peerqa \
+  --peerqa eval/results/four_way/peerqa_paired_full_gpt-6-luna.json \
+  --workers 6 \
+  --cache-dir eval/results/four_way/judge_cache_peerqa_luna \
+  --output eval/results/four_way/judged_peerqa_full_gpt-6-luna.json
 
-# 4) 重新生成 Hydrangea Ink SVG + 300-DPI PNG（基于盲评结果）
+# 4) 生成 Hydrangea Ink SVG + 300-DPI PNG（可分别指定两套盲评 JSON）
 uv run python -m eval.benchmarks.render_four_way_charts \
-  --judged eval/results/four_way/judged_four_way_full_deepseek_flash.json
+  --judged-qasper eval/results/four_way/judged_four_way_full_deepseek_flash.json \
+  --judged-peerqa eval/results/four_way/judged_peerqa_full_gpt-6-luna.json
 ```
 
-### 5.0a QASPER 全量配对对照（`qasper:v0.3-dev`, n=276/276）
+### 5.0a QASPER 全量配对对照（`qasper:v0.3-dev`, n=276/276, `deepseek-flash`）
 
 ![QASPER 四组配对对照实验](../docs/assets/benchmarks/qasper-4way-ds-flash.svg)
 
@@ -99,16 +104,32 @@ uv run python -m eval.benchmarks.render_four_way_charts \
 
 <sub>逐题盲评胜负（`Now vs Legacy`）：**45 胜 / 10 负 / 221 平（4.5 : 1）**；**179/276（64.9%）** 题 `Ajisai Now` `F1 < 0.20` 但 Judge 判为 `correct`。</sub>
 
-### 5.0b PeerQA 配对对照（`peerqa:v1.0-UKPLab/PeerQA`, n=20：14 可答 + 6 不可答）
+### 5.0b PeerQA 全量配对对照（`peerqa:v1.0-UKPLab/PeerQA`, n=209/210, `gpt-6-luna`）
 
-![PeerQA 四组配对对照实验](../docs/assets/benchmarks/peerqa-4way-ds-flash.svg)
+![PeerQA 全量四组配对对照实验](../docs/assets/benchmarks/peerqa-4way-luna.svg)
 
-| 系统 | R@1 | 证据召回率* | 引用召回 | 正文 F1 | Token 召回 | 均词数 | **盲评 Score** | **盲评 Correct** | 正则拒答 Acc/F1 | **盲评拒答 Acc/F1** | 锚点可定位 | FE 触发 | 平均耗时 | 平均 Token |
+| 系统 | R@1 | 证据召回率* | 引用召回 | 正文 F1 | Token 召回 | 均词数 | **盲评 Score** | **盲评 Correct** | **盲评拒答 Acc/F1 (P/R)** | **综合分** | 锚点可定位 | FE 触发 | 平均耗时 | 平均 Token |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Naive RAG | 51.19% | 90.48% | — | 17.93% | 29.74% | 78w | 78.57% | 64.29% | 75.0% / 70.6% | **90.0% / 85.7%** | 0.0% | 0.0% | 1.31s | 1,667 |
-| Fixed Pipeline | 47.62% | 81.91% | — | **20.91%** | 28.22% | 47w | 82.14% | 71.43% | 85.0% / 80.0% | 85.0% / 80.0% | 92.9% | 0.0% | 1.40s | 1,898 |
-| Ajisai Legacy (B8) | 81.91% | 91.43% | — | 20.88% | 26.91% | 49w | **89.29%** | **85.71%** | 85.0% / 80.0% | **90.0% / 85.7%** | **100.0%** | 0.0% | 10.72s | 10,801 |
-| **Ajisai Now (Harness)** | — | **100.00%** | **91.43%** | 11.96% | **33.34%** | 211w | 85.71% | 78.57% | **90.0% / 85.7%** | **90.0% / 85.7%** | **100.0%** | 15.0% | 9.90s | 58,848 |
+| Naive RAG | 38.68% | 68.45% | — | 23.83% | 27.47% | 42w | 36.82% | 25.68% | 64.6% / **47.1%** (41.8%/54.1%) | 41.87% | 0.0% | 0.0% | 3.44s | 1,449 |
+| Fixed Pipeline | 32.84% | 65.84% | — | 23.83% | 24.94% | 31w | 44.26% | 31.76% | 67.9% / 44.6% (45.0%/44.3%) | 44.26% | 95.6% | 0.0% | 6.90s | 3,614 |
+| Ajisai Legacy (B8) | 59.98% | 79.01% | — | **24.74%** | 25.55% | 33w | 47.64% | 32.43% | 69.9% / 41.1% (47.8%/36.1%) | 44.26% | 98.7% | 0.0% | 21.98s | 10,400 |
+| **Ajisai Now (Harness)** | — | **85.65%** | 69.57% | 23.56% | **33.05%** | 68w | **48.99%** | **35.81%** | **71.8%** / 45.9% (**52.1%**/41.0%) | **46.65%** | **100.0%** | 7.2% | **12.49s** | 15,042 |
+
+<sub>逐题盲评胜负（`n=209` 综合分）：`Now vs Legacy` **`32:28`（1.14:1）**、`Now vs Fixed` **`39:29`**、`Now vs Naive` **`43:30`**。盲评相对正则修正了 56 条假阳性与 22 条假阴性（净 `+3.95%`）；`Now` 均耗时相对 `Legacy` **提速 43%**，Token 仅 `1.45×`。</sub>
+
+<details>
+<summary>PeerQA 阶段对照（n=20, <code>deepseek-flash</code>，跨模型参考）</summary>
+
+![PeerQA 20 题 deepseek-flash 对照](../docs/assets/benchmarks/peerqa-4way-ds-flash.svg)
+
+| 系统 | R@1 | 证据召回率* | 引用召回 | 正文 F1 | Token 召回 | 均词数 | 盲评 Score | 盲评 Correct | 盲评拒答 Acc/F1 | 锚点可定位 | 平均耗时 | 平均 Token |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Naive RAG | 51.19% | 90.48% | — | 17.93% | 29.74% | 78w | 78.57% | 64.29% | 90.0% / 85.7% | 0.0% | 1.31s | 1,667 |
+| Fixed Pipeline | 47.62% | 81.91% | — | 20.91% | 28.22% | 47w | 82.14% | 71.43% | 85.0% / 80.0% | 92.9% | 1.40s | 1,898 |
+| Ajisai Legacy (B8) | 81.91% | 91.43% | — | 20.88% | 26.91% | 49w | 89.29% | 85.71% | 90.0% / 85.7% | 100.0% | 10.72s | 10,801 |
+| Ajisai Now (Harness) | — | 100.00% | 91.43% | 11.96% | 33.34% | 211w | 85.71% | 78.57% | 90.0% / 85.7% | 100.0% | 9.90s | 58,848 |
+
+</details>
 
 ### 5.0c Legacy vs Now 对比图与 ScholarQA-CS 预检记录
 

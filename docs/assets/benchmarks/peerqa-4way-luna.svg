@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 440" width="1080" height="440" role="img" aria-label="PeerQA 全量四组配对对照（n=209，gpt-6-luna）">
+<title>PeerQA 全量四组配对对照（n=209，gpt-6-luna）</title>
+<rect x="0.5" y="0.5" width="1079" height="439" rx="12" fill="#FAF9F6" stroke="#E4E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#1C2029">PeerQA 全量四组配对对照（n=209，gpt-6-luna）</text>
+<text x="32" y="59" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#5A6475">148 道可答 + 61 道不可答 · 盲评 Judge 正确率与拒答判定（Now 引用召回=69.6% / 可见召回=85.7%）</text>
+<rect x="32" y="76" width="12" height="12" rx="3" fill="#9AA4B5"/>
+<text x="49" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Naive RAG</text>
+<rect x="132.2" y="76" width="12" height="12" rx="3" fill="#5F6E85"/>
+<text x="149.2" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Fixed Pipeline</text>
+<rect x="266.4" y="76" width="12" height="12" rx="3" fill="#C26D3A"/>
+<text x="283.4" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai Legacy (B8)</text>
+<rect x="427.8" y="76" width="12" height="12" rx="3" fill="#4B5FD6"/>
+<text x="444.8" y="86" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai Now (Harness)</text>
+<line x1="74" y1="366" x2="1048" y2="366" stroke="#1C2029" stroke-width="1.2"/>
+<text x="64" y="370" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">0%</text>
+<line x1="74" y1="305" x2="1048" y2="305" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="309" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">25%</text>
+<line x1="74" y1="244" x2="1048" y2="244" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="248" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">50%</text>
+<line x1="74" y1="183" x2="1048" y2="183" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="187" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">75%</text>
+<line x1="74" y1="122" x2="1048" y2="122" stroke="#E4E8F0" stroke-width="1"/>
+<text x="64" y="126" text-anchor="end" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" fill="#5A6475">100%</text>
+<rect x="105.2" y="199" width="27.9" height="167" rx="4" fill="#9AA4B5"/>
+<text x="119.1" y="192" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">68%</text>
+<rect x="140" y="205.4" width="27.9" height="160.6" rx="4" fill="#5F6E85"/>
+<text x="154" y="198.4" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">66%</text>
+<rect x="174.9" y="173.2" width="27.9" height="192.8" rx="4" fill="#C26D3A"/>
+<text x="188.8" y="166.2" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">79%</text>
+<rect x="209.8" y="157" width="27.9" height="209" rx="4" fill="#4B5FD6"/>
+<text x="223.7" y="150" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#4B5FD6">86%</text>
+<text x="171.4" y="390" text-anchor="middle" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#1C2029">证据召回率*</text>
+<rect x="300" y="303.3" width="27.9" height="62.7" rx="4" fill="#9AA4B5"/>
+<text x="313.9" y="296.3" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">26%</text>
+<rect x="334.8" y="288.5" width="27.9" height="77.5" rx="4" fill="#5F6E85"/>
+<text x="348.8" y="281.5" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">32%</text>
+<rect x="369.7" y="286.9" width="27.9" height="79.1" rx="4" fill="#C26D3A"/>
+<text x="383.6" y="279.9" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">32%</text>
+<rect x="404.6" y="278.6" width="27.9" height="87.4" rx="4" fill="#4B5FD6"/>
+<text x="418.5" y="271.6" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#4B5FD6">36%</text>
+<text x="366.2" y="390" text-anchor="middle" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#1C2029">盲评 Correct</text>
+<rect x="494.8" y="276.2" width="27.9" height="89.8" rx="4" fill="#9AA4B5"/>
+<text x="508.7" y="269.2" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">37%</text>
+<rect x="529.6" y="258" width="27.9" height="108" rx="4" fill="#5F6E85"/>
+<text x="543.6" y="251" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">44%</text>
+<rect x="564.5" y="249.8" width="27.9" height="116.2" rx="4" fill="#C26D3A"/>
+<text x="578.4" y="242.8" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">48%</text>
+<rect x="599.4" y="246.5" width="27.9" height="119.5" rx="4" fill="#4B5FD6"/>
+<text x="613.3" y="239.5" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#4B5FD6">49%</text>
+<text x="561" y="390" text-anchor="middle" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#1C2029">盲评 Score</text>
+<rect x="689.6" y="251" width="27.9" height="115" rx="4" fill="#9AA4B5"/>
+<text x="703.5" y="244" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">47%</text>
+<rect x="724.4" y="257.1" width="27.9" height="108.9" rx="4" fill="#5F6E85"/>
+<text x="738.4" y="250.1" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">45%</text>
+<rect x="759.3" y="265.7" width="27.9" height="100.3" rx="4" fill="#C26D3A"/>
+<text x="773.2" y="258.7" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">41%</text>
+<rect x="794.2" y="254.1" width="27.9" height="111.9" rx="4" fill="#4B5FD6"/>
+<text x="808.1" y="247.1" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#4B5FD6">46%</text>
+<text x="755.8" y="390" text-anchor="middle" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#1C2029">盲评拒答 F1</text>
+<rect x="884.4" y="366" width="27.9" height="0" rx="4" fill="#9AA4B5"/>
+<text x="898.3" y="359" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">0%</text>
+<rect x="919.2" y="132.7" width="27.9" height="233.3" rx="4" fill="#5F6E85"/>
+<text x="933.2" y="125.7" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#394150">96%</text>
+<rect x="954.1" y="125.3" width="27.9" height="240.7" rx="4" fill="#C26D3A"/>
+<text x="968" y="118.3" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">99%</text>
+<rect x="989" y="122" width="27.9" height="244" rx="4" fill="#4B5FD6"/>
+<text x="1002.9" y="115" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#4B5FD6">100%</text>
+<text x="950.6" y="390" text-anchor="middle" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#1C2029">锚点可定位率</text>
+<text x="32" y="426" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#5A6475">* 证据召回率：前三组为可答样本 Recall@5，Now 为可见召回 · 综合分 46.7%（四组第一）· Judge: gpt-6-luna（arm-blind）· 2026-12-29</text>
+</svg>

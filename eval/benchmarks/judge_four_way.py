@@ -368,61 +368,69 @@ def _print_summary(summaries: list[dict[str, Any]]) -> None:
 
 
 def _print_diagnostics(
-    q_rep: dict[str, Any],
-    p_rep: dict[str, Any],
+    q_rep: dict[str, Any] | None,
+    p_rep: dict[str, Any] | None,
     q_cases: dict[str, Any],
     sem_map: dict[tuple[str, str], dict[str, Any]],
     abs_map: dict[tuple[str, str], dict[str, Any]],
 ) -> None:
-    print("\n=== Diagnostic A: QASPER Ajisai Now low-F1 (<0.20) yet Judge=correct ===")
-    shown = 0
-    for r in q_rep["records"]:
-        if r["arm"] != "ajisai_agent_now" or not r["answerable"]:
-            continue
-        v = sem_map.get((r["case_id"], "ajisai_agent_now"))
-        f1 = r["metrics"].get("answer_f1", 1.0)
-        if v and v.get("verdict") == "correct" and f1 < 0.20:
-            c = q_cases[r["case_id"]]
-            leg_v = sem_map.get((r["case_id"], "ajisai_agent_legacy"), {})
-            print(
-                f"  #{r['idx']:03d} now_F1={f1:.2f} ({r.get('answer_words', 0)}w) "
-                f"now_J={v['verdict']} | leg_J={leg_v.get('verdict')} | Q: {c.question[:80]}"
-            )
-            print(f"       Gold: {c.gold_answers[0][:90]!r} | Reason: {v['reason'][:110]}")
-            shown += 1
-            if shown >= 5:
-                break
-    total_low_f1_corr = sum(
-        1
-        for r in q_rep["records"]
-        if r["arm"] == "ajisai_agent_now"
-        and r["answerable"]
-        and r["metrics"].get("answer_f1", 1.0) < 0.20
-        and sem_map.get((r["case_id"], "ajisai_agent_now"), {}).get("verdict") == "correct"
-    )
-    print(f"  (Total QASPER Ajisai Now cases with F1<0.20 & Judge=correct: {total_low_f1_corr})")
+    if q_rep is not None:
+        print("\n=== Diagnostic A: QASPER Ajisai Now low-F1 (<0.20) yet Judge=correct ===")
+        shown = 0
+        for r in q_rep["records"]:
+            if r["arm"] != "ajisai_agent_now" or not r["answerable"]:
+                continue
+            v = sem_map.get((r["case_id"], "ajisai_agent_now"))
+            f1 = r["metrics"].get("answer_f1", 1.0)
+            if v and v.get("verdict") == "correct" and f1 < 0.20:
+                c = q_cases[r["case_id"]]
+                leg_v = sem_map.get((r["case_id"], "ajisai_agent_legacy"), {})
+                print(
+                    f"  #{r['idx']:03d} now_F1={f1:.2f} ({r.get('answer_words', 0)}w) "
+                    f"now_J={v['verdict']} | leg_J={leg_v.get('verdict')} | Q: {c.question[:80]}"
+                )
+                print(f"       Gold: {c.gold_answers[0][:90]!r} | Reason: {v['reason'][:110]}")
+                shown += 1
+                if shown >= 5:
+                    break
+        total_low_f1_corr = sum(
+            1
+            for r in q_rep["records"]
+            if r["arm"] == "ajisai_agent_now"
+            and r["answerable"]
+            and r["metrics"].get("answer_f1", 1.0) < 0.20
+            and sem_map.get((r["case_id"], "ajisai_agent_now"), {}).get("verdict") == "correct"
+        )
+        print(f"  (Total QASPER Ajisai Now cases with F1<0.20 & Judge=correct: {total_low_f1_corr})")
 
-    print("\n=== Diagnostic B: PeerQA Judge vs Regex / Gold disagreements ===")
-    dis = 0
-    for r in p_rep["records"]:
-        v = abs_map.get((r["case_id"], r["arm"]))
-        if not v or v.get("error") is not None:
-            continue
-        gold_unans = not r["answerable"]
-        j_abs = bool(v["abstained"])
-        reg_abs = bool(r.get("predicted_unanswerable"))
-        if j_abs != gold_unans or j_abs != reg_abs:
-            dis += 1
-            print(
-                f"  #{r['idx']:02d} {r['arm']:19s} gold_unans={str(gold_unans):5s} "
-                f"regex={str(reg_abs):5s} judge={str(j_abs):5s} | {v['reason'][:100]}"
-            )
-    if dis == 0:
-        print("  (Zero disagreements between Judge, Regex, and Gold!)")
+    if p_rep is not None:
+        print("\n=== Diagnostic B: PeerQA Judge vs Regex / Gold disagreements ===")
+        dis = 0
+        shown = 0
+        for r in p_rep["records"]:
+            v = abs_map.get((r["case_id"], r["arm"]))
+            if not v or v.get("error") is not None:
+                continue
+            gold_unans = not r["answerable"]
+            j_abs = bool(v["abstained"])
+            reg_abs = bool(r.get("predicted_unanswerable"))
+            if j_abs != gold_unans or j_abs != reg_abs:
+                dis += 1
+                if shown < 15:
+                    print(
+                        f"  #{r['idx']:03d} {r['arm']:19s} gold_unans={str(gold_unans):5s} "
+                        f"regex={str(reg_abs):5s} judge={str(j_abs):5s} | {v['reason'][:100]}"
+                    )
+                    shown += 1
+        if dis == 0:
+            print("  (Zero disagreements between Judge, Regex, and Gold!)")
+        elif dis > shown:
+            print(f"  ... ({dis - shown} more disagreements omitted; total={dis})")
 
 
 async def run_judge(
     *,
+    suite: Literal["both", "qasper", "peerqa"] = "both",
     qasper_path: Path,
     peerqa_path: Path,
     workers: int,
@@ -432,35 +440,49 @@ async def run_judge(
     settings = get_settings()
     llm = create_llm_provider(settings)
 
-    q_rep = json.loads(qasper_path.read_text(encoding="utf-8"))
-    p_rep = json.loads(peerqa_path.read_text(encoding="utf-8"))
+    run_q = suite in ("both", "qasper")
+    run_p = suite in ("both", "peerqa")
 
-    q_loaded, q_src = load_qasper_cases(limit=10000)
-    p_loaded, p_src = load_peerqa_cases(limit=10000)
-    q_cases = {c.case_id: c for c in q_loaded}
-    p_cases = {c.case_id: c for c in p_loaded}
-
-    missing_q = [r["case_id"] for r in q_rep["records"] if r["case_id"] not in q_cases]
-    missing_p = [r["case_id"] for r in p_rep["records"] if r["case_id"] not in p_cases]
-    if missing_q or missing_p:
-        raise RuntimeError(
-            f"case_id join mismatch: missing_q={len(missing_q)} missing_p={len(missing_p)}"
-        )
-
+    q_rep: dict[str, Any] | None = None
+    p_rep: dict[str, Any] | None = None
+    q_cases: dict[str, Any] = {}
+    p_cases: dict[str, Any] = {}
+    src_info: list[str] = []
+    source_reports: dict[str, str] = {}
     jobs: list[tuple[Literal["semantic", "abstention"], dict[str, Any], str, list[str]]] = []
-    for r in q_rep["records"]:
-        c = q_cases[r["case_id"]]
-        if r["answerable"]:
-            jobs.append(("semantic", r, c.question, c.gold_answers))
-    for r in p_rep["records"]:
-        c = p_cases[r["case_id"]]
-        if r["answerable"]:
-            jobs.append(("semantic", r, c.question, c.gold_answers))
-        jobs.append(("abstention", r, c.question, c.gold_answers))
+
+    if run_q:
+        q_rep = json.loads(qasper_path.read_text(encoding="utf-8"))
+        q_loaded, q_src = load_qasper_cases(limit=10000)
+        q_cases = {c.case_id: c for c in q_loaded}
+        missing_q = [r["case_id"] for r in q_rep["records"] if r["case_id"] not in q_cases]
+        if missing_q:
+            raise RuntimeError(f"case_id join mismatch: missing_q={len(missing_q)}")
+        for r in q_rep["records"]:
+            c = q_cases[r["case_id"]]
+            if r["answerable"]:
+                jobs.append(("semantic", r, c.question, c.gold_answers))
+        src_info.append(f"qasper_src={q_src}")
+        source_reports["qasper"] = str(qasper_path)
+
+    if run_p:
+        p_rep = json.loads(peerqa_path.read_text(encoding="utf-8"))
+        p_loaded, p_src = load_peerqa_cases(limit=10000)
+        p_cases = {c.case_id: c for c in p_loaded}
+        missing_p = [r["case_id"] for r in p_rep["records"] if r["case_id"] not in p_cases]
+        if missing_p:
+            raise RuntimeError(f"case_id join mismatch: missing_p={len(missing_p)}")
+        for r in p_rep["records"]:
+            c = p_cases[r["case_id"]]
+            if r["answerable"]:
+                jobs.append(("semantic", r, c.question, c.gold_answers))
+            jobs.append(("abstention", r, c.question, c.gold_answers))
+        src_info.append(f"peerqa_src={p_src}")
+        source_reports["peerqa"] = str(peerqa_path)
 
     print(
-        f"Running arm-blind LLM judge: model={llm.model_name} workers={workers} "
-        f"jobs={len(jobs)} (qasper_src={q_src}, peerqa_src={p_src}) cache={cache_dir}",
+        f"Running arm-blind LLM judge: suite={suite} model={llm.model_name} workers={workers} "
+        f"jobs={len(jobs)} ({', '.join(src_info)}) cache={cache_dir}",
         flush=True,
     )
 
@@ -498,17 +520,19 @@ async def run_judge(
         elif res["suite"] == "peerqa" and res["task"] == "abstention":
             p_abs_map[key] = res
 
-    summaries = [
-        *_summarize_suite("qasper", q_rep, q_sem_map, {}),
-        *_summarize_suite("peerqa", p_rep, p_sem_map, p_abs_map),
-    ]
+    summaries: list[dict[str, Any]] = []
+    if q_rep is not None:
+        summaries.extend(_summarize_suite("qasper", q_rep, q_sem_map, {}))
+    if p_rep is not None:
+        summaries.extend(_summarize_suite("peerqa", p_rep, p_sem_map, p_abs_map))
     _print_summary(summaries)
     _print_diagnostics(q_rep, p_rep, q_cases, q_sem_map, p_abs_map)
 
     out_report = {
         "created_at": datetime.now(UTC).isoformat(),
         "judge_model": llm.model_name,
-        "source_reports": {"qasper": str(qasper_path), "peerqa": str(peerqa_path)},
+        "suite": suite,
+        "source_reports": source_reports,
         "total_jobs": len(jobs),
         "error_count": error_count,
         "summaries": summaries,
@@ -522,6 +546,7 @@ async def run_judge(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Arm-blind offline LLM-as-a-Judge for 4-way evals.")
+    parser.add_argument("--suite", choices=["both", "qasper", "peerqa"], default="both")
     parser.add_argument("--qasper", type=Path, default=DEFAULT_QASPER)
     parser.add_argument("--peerqa", type=Path, default=DEFAULT_PEERQA)
     parser.add_argument("--workers", type=int, default=4)
@@ -530,6 +555,7 @@ def main() -> None:
     args = parser.parse_args()
     asyncio.run(
         run_judge(
+            suite=args.suite,
             qasper_path=args.qasper,
             peerqa_path=args.peerqa,
             workers=args.workers,

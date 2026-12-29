@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 778" width="960" height="778" role="img" aria-label="Ajisai Legacy (B8) vs Ajisai Now (Harness) 盲评与效率对照">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 840" width="960" height="840" role="img" aria-label="Ajisai Legacy (B8) vs Ajisai Now (Harness) 盲评与效率对照">
 <title>Ajisai Legacy (B8) vs Ajisai Now (Harness) 盲评与效率对照</title>
-<rect x="0.5" y="0.5" width="959" height="777" rx="12" fill="#FAF9F6" stroke="#E4E8F0" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="959" height="839" rx="12" fill="#FAF9F6" stroke="#E4E8F0" stroke-width="1"/>
 <text x="32" y="38" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#1C2029">Ajisai Legacy (B8) vs Ajisai Now (Harness) 盲评与效率对照</text>
-<text x="32" y="59" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#5A6475">QASPER 全量 (n=276) &amp; PeerQA (n=20) · 同一模型 deepseek-flash · FE 触发率：13.4% / 15.0%</text>
+<text x="32" y="59" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#5A6475">QASPER 全量 (n=276, deepseek-flash) · PeerQA 全量 (n=209, gpt-6-luna) · FE 触发率：13.4% / 7.2%</text>
 <rect x="32" y="78" width="12" height="12" rx="3" fill="#9AA4B5"/>
 <text x="49" y="88" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11.8" font-weight="600" fill="#394150">Ajisai Legacy (B8 Pipeline)</text>
 <rect x="254.6" y="78" width="12" height="12" rx="3" fill="#4B5FD6"/>
@@ -67,44 +67,54 @@
 <rect x="860" y="443" width="68" height="24" rx="12" fill="#FBF1EA" stroke="#C26D3A" stroke-width="1"/>
 <text x="894" y="459" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">+352%</text>
 <line x1="32" y1="486" x2="928" y2="486" stroke="#E4E8F0" stroke-width="1"/>
-<text x="32" y="521" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 证据召回* (n=20)</text>
+<text x="32" y="521" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 证据召回* (n=209)</text>
 <rect x="224" y="500" width="330" height="13" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="500" width="301.7" height="13" rx="4" fill="#9AA4B5"/>
-<text x="572" y="510.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">91.4%</text>
+<rect x="224" y="500" width="260.7" height="13" rx="4" fill="#9AA4B5"/>
+<text x="572" y="510.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">79.0%</text>
 <rect x="224" y="519" width="330" height="15" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="519" width="330" height="15" rx="4" fill="#2F857A"/>
-<text x="572" y="530.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">100.0%</text>
+<rect x="224" y="519" width="282.6" height="15" rx="4" fill="#2F857A"/>
+<text x="572" y="530.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">85.7%</text>
 <rect x="860" y="505" width="68" height="24" rx="12" fill="#EAF5F3" stroke="#2F857A" stroke-width="1"/>
-<text x="894" y="521" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">+8.6pp</text>
+<text x="894" y="521" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">+6.6pp</text>
 <line x1="32" y1="548" x2="928" y2="548" stroke="#E4E8F0" stroke-width="1"/>
-<text x="32" y="583" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 盲评 Score</text>
+<text x="32" y="583" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 盲评 Correct</text>
 <rect x="224" y="562" width="330" height="13" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="562" width="294.7" height="13" rx="4" fill="#9AA4B5"/>
-<text x="572" y="572.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">89.3%</text>
+<rect x="224" y="562" width="107" height="13" rx="4" fill="#9AA4B5"/>
+<text x="572" y="572.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">32.4%</text>
 <rect x="224" y="581" width="330" height="15" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="581" width="282.8" height="15" rx="4" fill="#C26D3A"/>
-<text x="572" y="592.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#C26D3A">85.7%</text>
-<rect x="860" y="567" width="68" height="24" rx="12" fill="#FBF1EA" stroke="#C26D3A" stroke-width="1"/>
-<text x="894" y="583" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">-3.6pp</text>
+<rect x="224" y="581" width="118.2" height="15" rx="4" fill="#2F857A"/>
+<text x="572" y="592.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">35.8%</text>
+<rect x="860" y="567" width="68" height="24" rx="12" fill="#EAF5F3" stroke="#2F857A" stroke-width="1"/>
+<text x="894" y="583" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">+3.4pp</text>
 <line x1="32" y1="610" x2="928" y2="610" stroke="#E4E8F0" stroke-width="1"/>
 <text x="32" y="645" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 盲评拒答 F1</text>
 <rect x="224" y="624" width="330" height="13" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="624" width="282.8" height="13" rx="4" fill="#9AA4B5"/>
-<text x="572" y="634.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">85.7%</text>
+<rect x="224" y="624" width="135.7" height="13" rx="4" fill="#9AA4B5"/>
+<text x="572" y="634.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">41.1%</text>
 <rect x="224" y="643" width="330" height="15" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="643" width="282.8" height="15" rx="4" fill="#2F857A"/>
-<text x="572" y="654.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">85.7%</text>
+<rect x="224" y="643" width="151.4" height="15" rx="4" fill="#2F857A"/>
+<text x="572" y="654.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">45.9%</text>
 <rect x="860" y="629" width="68" height="24" rx="12" fill="#EAF5F3" stroke="#2F857A" stroke-width="1"/>
-<text x="894" y="645" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">+0.0pp</text>
+<text x="894" y="645" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">+4.7pp</text>
 <line x1="32" y1="672" x2="928" y2="672" stroke="#E4E8F0" stroke-width="1"/>
 <text x="32" y="707" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 平均耗时 ↓</text>
 <rect x="224" y="686" width="330" height="13" rx="4" fill="#F1F3F7"/>
 <rect x="224" y="686" width="294.6" height="13" rx="4" fill="#9AA4B5"/>
-<text x="572" y="696.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">10.7s</text>
+<text x="572" y="696.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">22.0s</text>
 <rect x="224" y="705" width="330" height="15" rx="4" fill="#F1F3F7"/>
-<rect x="224" y="705" width="272" height="15" rx="4" fill="#2F857A"/>
-<text x="572" y="716.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">9.9s</text>
+<rect x="224" y="705" width="167.4" height="15" rx="4" fill="#2F857A"/>
+<text x="572" y="716.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#2F857A">12.5s</text>
 <rect x="860" y="691" width="68" height="24" rx="12" fill="#EAF5F3" stroke="#2F857A" stroke-width="1"/>
-<text x="894" y="707" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">-8%</text>
-<text x="32" y="764" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#5A6475">* Legacy 为 Recall@5，Now 为可见证据召回；QASPER 逐题盲评胜负 45:10（4.5:1）；arm-blind 自评，论文建议异构模型交叉抽检</text>
+<text x="894" y="707" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#2F857A">-43%</text>
+<line x1="32" y1="734" x2="928" y2="734" stroke="#E4E8F0" stroke-width="1"/>
+<text x="32" y="769" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#1C2029">PeerQA 平均 Token ↓</text>
+<rect x="224" y="748" width="330" height="13" rx="4" fill="#F1F3F7"/>
+<rect x="224" y="748" width="203.7" height="13" rx="4" fill="#9AA4B5"/>
+<text x="572" y="758.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.2" fill="#5A6475">10.4k</text>
+<rect x="224" y="767" width="330" height="15" rx="4" fill="#F1F3F7"/>
+<rect x="224" y="767" width="294.6" height="15" rx="4" fill="#C26D3A"/>
+<text x="572" y="778.5" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11.5" font-weight="700" fill="#C26D3A">15.0k</text>
+<rect x="860" y="753" width="68" height="24" rx="12" fill="#FBF1EA" stroke="#C26D3A" stroke-width="1"/>
+<text x="894" y="769" text-anchor="middle" font-family="'SF Mono', Menlo, Consolas, 'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#C26D3A">+45%</text>
+<text x="32" y="826" font-family="'Helvetica Neue', Arial, Inter, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#5A6475">* Legacy 为 Recall@5，Now 为可见召回；逐题胜负：QASPER 45:10（4.5:1），PeerQA 32:28（1.14:1）；arm-blind 自评</text>
 </svg>
