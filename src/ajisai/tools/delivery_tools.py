@@ -39,12 +39,26 @@ async def validate_and_resolve_citations(
     expected_doc_id: str | None = None,
     enforce_visibility: bool = True,
 ) -> tuple[list[ResolvedCitation], dict[str, ResolvedCitation]]:
-    """Verify every cited source_id exists in project, is authorized, was seen, and matches doc_id."""
-    all_ids = list(
+    """Verify every cited handle/source_id exists in project, is authorized, was seen, and matches doc_id."""
+    raw_tokens = list(
         dict.fromkeys(
             [*(s.strip() for s in explicit_ids if s.strip()), *extract_inline_citation_ids(*texts)]
         )
     )
+    if not raw_tokens:
+        return [], {}
+
+    canonical_by_token: dict[str, str] = {}
+    all_ids: list[str] = []
+    seen_canonical: set[str] = set()
+    for raw in raw_tokens:
+        canonical = ctx.resolve_source_id(raw)
+        if not canonical:
+            continue
+        canonical_by_token[raw] = canonical
+        if canonical not in seen_canonical:
+            seen_canonical.add(canonical)
+            all_ids.append(canonical)
     if not all_ids:
         return [], {}
 
@@ -75,7 +89,18 @@ async def validate_and_resolve_citations(
         raise ValueError("Citation validation failed: " + "; ".join(errors))
 
     resolved = await ctx.local_index.resolve_citations(all_ids)
-    return resolved, {c.source_id: c for c in resolved}
+    by_id: dict[str, ResolvedCitation] = {}
+    for cit in resolved:
+        by_id[cit.source_id] = cit
+        alias = ctx.source_to_alias.get(cit.source_id)
+        if alias:
+            by_id[alias] = cit
+            by_id[alias.lower()] = cit
+    for raw, canonical in canonical_by_token.items():
+        cit = by_id.get(canonical)
+        if cit is not None:
+            by_id[raw] = cit
+    return resolved, by_id
 
 
 def _active_locale(ctx: ToolContext) -> Locale:

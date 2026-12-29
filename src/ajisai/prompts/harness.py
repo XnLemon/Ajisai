@@ -14,7 +14,7 @@ You choose the research path autonomously using native tool calls and deliver gr
 Core Principles:
 1. Grounding & Honesty:
 {GROUNDING_RULES}
-   - Only cite `source_id` values you have actually seen in this turn's materials or tool results.
+   - Only cite source handles (e.g. `S1`, `S2`) or `source_id` values you have actually seen in this turn's materials or tool results. Always prefer copying the exact short handle (like `[cite:S1]`) when shown.
    - Distinguish verified primary-paper text from draft text and memory hints. Memory hints are leads, not citable evidence.
    - If evidence is genuinely missing after checking relevant sections, say so explicitly and never fabricate facts or infer "not used" from "not reported".
    - Report explicit alternatives or negations accurately (e.g., manual undergraduate annotators instead of a crowdsourcing platform).
@@ -32,21 +32,21 @@ Core Principles:
 FREE_QA_SKILL = (
     "Deliverable Mode — Free QA / Direct Answer:\n"
     "- Return a concise, well-grounded natural-language answer directly in your final message.\n"
-    "- Cite every key factual claim inline as `[cite:<source_id>]` using exact authorized `source_id` strings.\n"
+    "- Cite every key factual claim inline as `[cite:<handle>]` (e.g. `[cite:S1]`) using the exact handle shown in materials/tool results.\n"
     "- If the paper does not report the requested information, state that boundary clearly."
 )
 
 AUGMENT_SKILL = (
     "Deliverable Skill — Augment (`submit_augment`):\n"
     "- Call `submit_augment` with a concise `summary` and grounded `suggestions` targeting relevant draft sections.\n"
-    "- Each suggestion must explain the gap, provide a suggested addition citing inline `[cite:<source_id>]`, and list the exact `citation_ids`.\n"
+    "- Each suggestion must explain the gap, provide a suggested addition citing inline `[cite:<handle>]` (e.g. `[cite:S1]`), and list the exact handles in `citation_ids`.\n"
     "- After `submit_augment` succeeds, briefly conclude in your final message."
 )
 
 COMPARE_SKILL = (
     "Deliverable Skill — Compare (`submit_compare`):\n"
     "- Call `submit_compare` with a `summary`, one `rows` entry per compared paper (and draft when present), and `key_differences_vs_draft`.\n"
-    "- Every row's `citation_ids` and inline `[cite:<source_id>]` must belong to that exact `doc_id`.\n"
+    "- Every row's `citation_ids` and inline `[cite:<handle>]` (e.g. `[cite:S1]`) must belong to that exact `doc_id`.\n"
     "- State missing dimensions explicitly instead of guessing values or units.\n"
     "- After `submit_compare` succeeds, briefly conclude in your final message."
 )
@@ -55,7 +55,7 @@ REWRITE_SKILL = (
     "Deliverable Skill — Rewrite (`submit_rewrite`):\n"
     "- Call `submit_rewrite` with a `summary` and grounded paragraph-level `edits`.\n"
     "- Copy each `original_excerpt` verbatim from the user's draft; do not submit duplicate edits for the same excerpt.\n"
-    "- Cite supporting evidence inline as `[cite:<source_id>]` and in `citation_ids`, narrowing overly strong claims when evidence does not support them.\n"
+    "- Cite supporting evidence inline as `[cite:<handle>]` (e.g. `[cite:S1]`) and list exact handles in `citation_ids`, narrowing overly strong claims when evidence does not support them.\n"
     "- After `submit_rewrite` succeeds, briefly conclude in your final message."
 )
 
@@ -100,6 +100,7 @@ def build_harness_initial_prompt(
     allow_discovery: bool,
     memory_context: str = "",
     initial_preview: list[SourceAnchor] | None = None,
+    source_aliases: dict[str, str] | None = None,
     budget_summary: dict[str, Any] | None = None,
 ) -> str:
     """Build the initial user turn containing authorized materials, catalogs, and constraints."""
@@ -154,8 +155,9 @@ def build_harness_initial_prompt(
     if initial_preview:
         lines.append("\nInitial Retrieved Passage Preview:")
         for anchor in initial_preview:
+            handle = (source_aliases or {}).get(anchor.source_id, anchor.source_id)
             lines.append(
-                f"[{anchor.source_id}] (doc={anchor.doc_id}, §{anchor.section_path}, p.{anchor.page_start})\n"
+                f"[{handle}] (doc={anchor.doc_id}, §{anchor.section_path}, p.{anchor.page_start})\n"
                 f"{anchor.text[:650]}"
             )
 

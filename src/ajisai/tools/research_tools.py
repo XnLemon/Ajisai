@@ -93,7 +93,8 @@ class ReadPassageTool(ControlledTool):
     }
 
     async def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        source_id = str(kwargs["source_id"]).strip()
+        raw_source_id = str(kwargs["source_id"])
+        source_id = ctx.resolve_source_id(raw_source_id)
         if not source_id:
             raise ValueError("`source_id` must be non-empty.")
         window = max(0, min(int(kwargs.get("window", 0)), 2))
@@ -367,7 +368,11 @@ class ExtractEvidenceFactsTool(ControlledTool):
             raise ValueError("LLM provider is required for `extract_evidence_facts`.")
         question = str(kwargs["question"]).strip()
         requested_ids = list(
-            dict.fromkeys(str(s).strip() for s in (kwargs.get("source_ids") or []) if str(s).strip())
+            dict.fromkeys(
+                ctx.resolve_source_id(str(s))
+                for s in (kwargs.get("source_ids") or [])
+                if ctx.resolve_source_id(str(s))
+            )
         )[:12]
         if not requested_ids:
             raise ValueError("`source_ids` must be non-empty.")

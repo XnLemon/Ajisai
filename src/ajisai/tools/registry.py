@@ -25,6 +25,7 @@ from ajisai.providers.base import LLMProvider, ToolDefinition
 from ajisai.tools.academic_clients import AcademicSearchAggregator, merge_and_deduplicate_papers
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+_SHORT_HANDLE_RE = re.compile(r"^[sS](\d+)$")
 
 
 class ToolResult(BaseModel):
@@ -69,8 +70,35 @@ class ToolContext:
     find_evidence_mode: Literal["disabled", "rank", "verify"] = "rank"
     visible_source_ids: set[str] = field(default_factory=set)
     full_read_source_ids: set[str] = field(default_factory=set)
+    source_aliases: dict[str, str] = field(default_factory=dict)  # "S1" -> canonical source_id
+    source_to_alias: dict[str, str] = field(default_factory=dict)  # canonical source_id -> "S1"
     artifacts: HarnessTurnArtifacts = field(default_factory=HarnessTurnArtifacts)
     staged_deliverables: dict[str, Any] = field(default_factory=dict)
+
+    def register_source_alias(self, source_id: str) -> str:
+        """Idempotently map a canonical `source_id` to a short opaque handle (`S1`, `S2`, ...)."""
+        canonical = source_id.strip()
+        if not canonical:
+            return canonical
+        existing = self.source_to_alias.get(canonical)
+        if existing is not None:
+            return existing
+        handle = f"S{len(self.source_aliases) + 1}"
+        self.source_aliases[handle] = canonical
+        self.source_to_alias[canonical] = handle
+        return handle
+
+    def resolve_source_id(self, token: str) -> str:
+        """Resolve a short handle (`S1`/`s1`) or canonical `source_id` (stripping trailing backslashes)."""
+        cleaned = token.strip().rstrip("\\").strip()
+        if not cleaned:
+            return ""
+        match = _SHORT_HANDLE_RE.match(cleaned)
+        if match:
+            handle = f"S{match.group(1)}"
+            if handle in self.source_aliases:
+                return self.source_aliases[handle]
+        return cleaned
 
 
 def resolve_authorized_doc_ids(

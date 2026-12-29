@@ -18,6 +18,33 @@ from ajisai.tools.summaries import summarize_tool_data
 EmitFn = Callable[[TraceEventType, dict[str, Any]], Awaitable[None]]
 
 
+_DELIVERY_TOOL_NAMES = frozenset({"submit_augment", "submit_compare", "submit_rewrite"})
+_HANDLE_PROJECTION_TOOLS = frozenset(
+    {
+        "search_passages",
+        "read_passage",
+        "find_evidence",
+        "recall_memory",
+        "extract_evidence_facts",
+    }
+)
+
+
+def _project_source_handles(value: Any, ctx: ToolContext) -> Any:
+    """Return a copy of tool result data with canonical `source_id` values mapped to short handles."""
+    if isinstance(value, dict):
+        projected: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in {"source_id", "requested_source_id"} and isinstance(item, str) and item.strip():
+                projected[key] = ctx.register_source_alias(item)
+            else:
+                projected[key] = _project_source_handles(item, ctx)
+        return projected
+    if isinstance(value, list):
+        return [_project_source_handles(elem, ctx) for elem in value]
+    return value
+
+
 @dataclass
 class DispatchResult:
     """Outcome of dispatching one assistant turn's `tool_calls` batch."""
@@ -28,6 +55,7 @@ class DispatchResult:
     tool_calls_failed: int = 0
     sub_tool_calls: int = 0
     has_new_material: bool = False
+    attempted_delivery: bool = False
     protocol_error: str | None = None
     ingested_paper_ids: list[str] = field(default_factory=list)
 
@@ -202,11 +230,18 @@ class ToolDispatcher:
                     return
 
             res.tool_calls_executed += 1
+            if tc.name in _DELIVERY_TOOL_NAMES:
+                res.attempted_delivery = True
             await emit("tool_called", {"tool": tc.name, "call_id": tc.id, "arguments": tc.arguments})
             tool_result: ToolResult = await self._registry.invoke(tc.name, tool_ctx, **exec_args)
             if tool_result.ok:
                 res.tool_calls_succeeded += 1
-                payload = json.dumps({"ok": True, **tool_result.data}, ensure_ascii=False)
+                llm_data = (
+                    _project_source_handles(tool_result.data, tool_ctx)
+                    if tc.name in _HANDLE_PROJECTION_TOOLS
+                    else tool_result.data
+                )
+                payload = json.dumps({"ok": True, **llm_data}, ensure_ascii=False)
                 if is_read:
                     session.observation_cache[cache_key] = payload
                 ordered_messages[idx] = _ok_msg(tc, payload)
