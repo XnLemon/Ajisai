@@ -239,6 +239,14 @@ class AgentHarnessRunner:
         )
         state.record_papers([p.paper_id for p in ingested_scoped])
 
+        initial_aliases: dict[str, str] = {}
+        for anchor in initial_preview:
+            initial_aliases[anchor.source_id] = (
+                f"S{len(initial_aliases) + 1}"
+                if anchor.source_id not in initial_aliases
+                else initial_aliases[anchor.source_id]
+            )
+
         system_prompt = build_harness_system_prompt(
             request.actions,
             require_extraction=(request.extract_evidence is True),
@@ -252,6 +260,7 @@ class AgentHarnessRunner:
             allow_discovery=allow_discovery,
             memory_context=memory_context,
             initial_preview=initial_preview,
+            source_aliases=initial_aliases,
             budget_summary=budget.summary_dict(),
         )
         session = AgentSession(
@@ -281,6 +290,8 @@ class AgentHarnessRunner:
             visible_source_ids=set(session.visible_source_ids),
             artifacts=HarnessTurnArtifacts(locale=locale),
         )
+        for anchor in initial_preview:
+            tool_ctx.register_source_alias(anchor.source_id)
         return session, tool_ctx, memory_policy
 
     async def _execute_loop(
@@ -301,6 +312,7 @@ class AgentHarnessRunner:
         stop_reason = ""
         final_status = "completed"
         error_msg: str | None = None
+        delivery_tool_attempts = 0
 
         while budget.can_sample():
             applied = session.apply_pending_inputs(
@@ -327,6 +339,20 @@ class AgentHarnessRunner:
                 has_draft=draft is not None,
                 find_mode=find_mode,
             )
+            # On the final allowed model step, force structured deliverable submission if still missing
+            missing_actions = [
+                a for a in dict.fromkeys(request.actions) if a not in tool_ctx.staged_deliverables
+            ]
+            if missing_actions and budget.model_steps_used == budget.max_model_steps - 1:
+                submit_names = {f"submit_{a}" for a in missing_actions}
+                scoped_submit = allowed_names & submit_names
+                if scoped_submit:
+                    allowed_names = scoped_submit
+                    tools_list = ", ".join(f"`{n}`" for n in sorted(scoped_submit))
+                    session.record_feedback(
+                        f"[Final step] Submit required deliverable(s) now using {tools_list} "
+                        "based only on retrieved evidence (citing short handles like `[cite:S1]`)."
+                    )
             step_tools = self._tools.definitions_for(sorted(allowed_names))
             compactions_before = session.state.compaction_count
             bounded_messages = session.build_bounded_messages()
@@ -399,6 +425,11 @@ class AgentHarnessRunner:
                         "has_new_material": dispatch.has_new_material,
                     },
                 )
+                if dispatch.attempted_delivery and not dispatch.has_new_material:
+                    delivery_tool_attempts += 1
+                    # Allow up to 2 delivery-tool validation retries without tripping research stagnation
+                    if delivery_tool_attempts <= 2:
+                        continue
                 if budget.record_step_progress(has_new_material=dispatch.has_new_material):
                     stop_reason = budget.stop_reason()
                     break
@@ -426,14 +457,18 @@ class AgentHarnessRunner:
         if not stop_reason:
             stop_reason = budget.stop_reason() or "budget_exhausted"
 
+        hard_budget_ok = (
+            budget.model_steps_used < budget.max_model_steps
+            and (budget.max_tokens is None or budget.tokens_used < budget.max_tokens)
+            and (budget.deadline_seconds is None or budget.elapsed_seconds() < budget.deadline_seconds)
+        )
+
         # On stagnation in free-QA mode, allow one tool-free boundary wrap-up ONLY within hard budgets
         if (
             stop_reason == "stagnation_stop"
             and not request.actions
             and not delivered_answer
-            and budget.model_steps_used < budget.max_model_steps
-            and (budget.max_tokens is None or budget.tokens_used < budget.max_tokens)
-            and (budget.deadline_seconds is None or budget.elapsed_seconds() < budget.deadline_seconds)
+            and hard_budget_ok
         ):
             wrap_msgs = [
                 *session.build_bounded_messages(),
@@ -441,8 +476,8 @@ class AgentHarnessRunner:
                     role="user",
                     content=(
                         "No additional tool calls are available. Summarize only what is directly supported "
-                        "by the passages already retrieved (citing exact `[cite:<source_id>]`), and explicitly "
-                        "state if the requested information is not reported in the authorized paper(s)."
+                        "by the passages already retrieved (citing exact short handles like `[cite:S1]`), "
+                        "and explicitly state if the requested information is not reported in the authorized paper(s)."
                     ),
                 ),
             ]
@@ -469,6 +504,53 @@ class AgentHarnessRunner:
             missing = [
                 a for a in dict.fromkeys(request.actions) if a not in tool_ctx.staged_deliverables
             ]
+            if (
+                missing
+                and stop_reason == "stagnation_stop"
+                and hard_budget_ok
+                and budget.remaining_tool_calls() >= len(missing)
+            ):
+                submit_names = {f"submit_{a}" for a in missing}
+                wrap_tools = self._tools.definitions_for(sorted(submit_names))
+                if wrap_tools:
+                    tools_desc = ", ".join(f"`{t.name}`" for t in wrap_tools)
+                    wrap_msgs = [
+                        *session.build_bounded_messages(),
+                        ChatMessage(
+                            role="user",
+                            content=(
+                                f"Research budget reached stagnation. Call {tools_desc} now to stage "
+                                "the required deliverable(s) strictly from already-retrieved evidence "
+                                "(use exact short handles like `[cite:S1]` and state missing dimensions explicitly)."
+                            ),
+                        ),
+                    ]
+                    budget.consume_model_step()
+                    with metered_llm.scoped(call_group="wrap_up"):
+                        wrap_reply = await metered_llm.chat(
+                            wrap_msgs, tools=wrap_tools, temperature=0.0
+                        )
+                    budget.record_tokens(metered_llm.summary().total_tokens)
+                    session.record_assistant(wrap_reply)
+                    if wrap_reply.tool_calls:
+                        wrap_dispatch = await self._dispatcher.dispatch(
+                            tool_calls=wrap_reply.tool_calls,
+                            allowed_tool_names=submit_names,
+                            session=session,
+                            tool_ctx=tool_ctx,
+                            budget=budget,
+                            emit=emit,
+                        )
+                        metrics.total_tool_calls += wrap_dispatch.tool_calls_executed
+                        metrics.successful_tool_calls += wrap_dispatch.tool_calls_succeeded
+                        metrics.failed_tool_calls += wrap_dispatch.tool_calls_failed
+                        metrics.sub_tool_calls += wrap_dispatch.sub_tool_calls
+                        session.record_tool_results(wrap_dispatch.tool_messages)
+                    missing = [
+                        a
+                        for a in dict.fromkeys(request.actions)
+                        if a not in tool_ctx.staged_deliverables
+                    ]
             if missing:
                 final_status = "failed"
                 error_msg = f"Stopped ({stop_reason}) before staging required deliverable(s): {', '.join(missing)}."

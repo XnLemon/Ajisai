@@ -12,12 +12,16 @@ from ajisai.models.domain import ResolvedCitation
 INLINE_CITE_RE = re.compile(r"\[cite:([^\]]+)\]")
 
 
+def _clean_cite_token(raw: str) -> str:
+    return raw.strip().rstrip("\\").strip()
+
+
 def extract_inline_citation_ids(*texts: str) -> list[str]:
     """Extract all inline `[cite:<source_id>]` identifiers across one or more text fields."""
     found: list[str] = []
     for text in texts:
         for match in INLINE_CITE_RE.finditer(text):
-            sid = match.group(1).strip()
+            sid = _clean_cite_token(match.group(1))
             if sid:
                 found.append(sid)
     return found
@@ -27,9 +31,10 @@ def replace_inline_citations(text: str, by_id: dict[str, ResolvedCitation]) -> s
     """Replace inline `[cite:<source_id>]` tags with deterministically resolved citations."""
 
     def _sub(match: re.Match[str]) -> str:
-        sid = match.group(1).strip()
-        cit = by_id.get(sid)
-        return cit.formatted if cit else f"[UNVERIFIED: {sid}]"
+        raw = match.group(1).strip()
+        cleaned = _clean_cite_token(raw)
+        cit = by_id.get(cleaned) or by_id.get(raw) or by_id.get(cleaned.upper())
+        return cit.formatted if cit else f"[UNVERIFIED: {cleaned or raw}]"
 
     return INLINE_CITE_RE.sub(_sub, text)
 
